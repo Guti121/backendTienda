@@ -1,0 +1,75 @@
+from decimal import Decimal
+
+from django.core.validators import MaxValueValidator, MinValueValidator
+from django.db import models
+
+from apps.myStore.models import BaseModel
+
+
+class PedidoModel(BaseModel):
+    """Pedido creado por un cliente anónimo desde el catálogo público y pagado
+    con la cuenta de ePayco de la propia tienda.
+
+    `creado_por` (de `BaseModel`, FK obligatoria) se asigna como
+    `tienda.creator_user` — un "actor de sistema" para dejar el pedido
+    auditado igual que cualquier otro registro, sin que signifique que ese
+    usuario hizo la acción de verdad.
+    """
+    ESTADO_CHOICES = [
+        ("pendiente", "Pendiente"),
+        ("pagado", "Pagado"),
+        ("fallido", "Fallido"),
+        ("cancelado", "Cancelado"),
+    ]
+    estado = models.CharField(max_length=12, choices=ESTADO_CHOICES, default="pendiente")
+
+    cliente_nombre = models.CharField(max_length=150)
+    cliente_telefono = models.CharField(max_length=20)
+    cliente_email = models.EmailField(blank=True, default="")
+    cliente_direccion = models.CharField(max_length=255, blank=True, default="")
+
+    subtotal = models.DecimalField(max_digits=10, decimal_places=0)
+    total = models.DecimalField(max_digits=10, decimal_places=0)
+
+    # Generada por nosotros al crear el pedido; es lo que mandamos a ePayco
+    # para poder encontrar el pedido desde el webhook sin confiar en x_ref_payco.
+    referencia_pago = models.CharField(max_length=64, unique=True, db_index=True)
+    epayco_ref_payco = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    epayco_transaction_id = models.CharField(max_length=64, blank=True, default="")
+    epayco_respuesta_raw = models.JSONField(blank=True, null=True)
+
+    # Pagó pero ya no había stock suficiente al momento de confirmar (se
+    # vendió por otro canal mientras el pago estaba en curso): requiere que
+    # el staff lo resuelva a mano (posible reembolso manual en ePayco).
+    requiere_revision_stock = models.BooleanField(default=False)
+
+    pagado_en = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=['tienda', 'estado', 'creado_en'])]
+
+    def __str__(self):
+        return f"Pedido {self.id} ({self.estado})"
+
+
+class PedidoDetalleModel(BaseModel):
+    pedido = models.ForeignKey(
+        "pagos.PedidoModel", related_name="detalles", on_delete=models.CASCADE)
+    producto = models.ForeignKey(
+        "colletion.ProductModel", on_delete=models.SET_NULL, null=True, blank=True)
+    nombre_producto = models.CharField(max_length=255)
+    cantidad = models.PositiveIntegerField()
+    # Precio unitario recalculado en el servidor (ya con descuento aplicado),
+    # nunca el que mande el cliente.
+    valor_und = models.DecimalField(max_digits=10, decimal_places=0)
+    descuento_porcentaje = models.DecimalField(
+        max_digits=5, decimal_places=2, default=Decimal("0"),
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+    )
+    subtotal = models.DecimalField(max_digits=10, decimal_places=0)
+
+    class Meta:
+        indexes = [models.Index(fields=['tienda', 'creado_en'])]
+
+    def __str__(self):
+        return f"{self.cantidad} x {self.nombre_producto} (pedido {self.pedido_id})"

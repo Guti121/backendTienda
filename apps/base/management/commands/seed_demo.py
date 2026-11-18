@@ -10,12 +10,14 @@ from decimal import Decimal
 from django.core.files.base import ContentFile
 from django.core.management.base import BaseCommand
 from django.db import transaction
+from django.utils import timezone
 
 from apps.base.models import CustomUser, TipoUsuario, UserProfile
 from apps.colletion.models import (
     Bar_codeModel, Config_ProductModel, ProductModel, TypeProductModel,
 )
 from apps.myStore.models import Company
+from apps.pagos.models import PedidoDetalleModel, PedidoModel
 from apps.shoppingcart.models import CajaModel, Factura, FacturaDetalle
 
 PWD = "demo12345"
@@ -113,6 +115,14 @@ class Command(BaseCommand):
         # demo no deja probar "Facturar" recién seedeada.
         self._abrir_caja_si_falta(electro, ana)
 
+        # Pago en línea: llaves demo (NO funcionales, solo para que el botón
+        # "Pagar en línea" aparezca en catalog-web) + un par de Pedidos de
+        # ejemplo, para que la pantalla "Pedidos" no arranque vacía.
+        self._habilitar_pago_online_si_falta(electro)
+        if not PedidoModel.objects.filter(tienda=electro).exists():
+            self._pedido_demo(electro, ana, [(creados["Audifonos Bluetooth"], 1)], estado="pagado")
+            self._pedido_demo(electro, ana, [(creados["Cargador USB-C"], 2)], estado="pendiente")
+
         # --- Empresa B: modatienda (para test de aislamiento) ------------
         beto = _user("beto@demo.local", "Beto", "Nino")
         moda, _ = Company.objects.get_or_create(
@@ -164,6 +174,43 @@ class Command(BaseCommand):
     def _abrir_caja_si_falta(self, company, user):
         if not CajaModel.objects.filter(tienda=company, cerrada_en__isnull=True).exists():
             CajaModel.objects.create(monto_apertura=Decimal("50000"), tienda=company, creado_por=user)
+
+    def _habilitar_pago_online_si_falta(self, company):
+        if company.acepta_pago_online:
+            return
+        company.acepta_pago_online = True
+        company.epayco_public_key = "demo_pub_key"
+        company.epayco_p_cust_id_cliente = "demo_cust_id"
+        company.epayco_p_key = "demo_p_key"
+        company.epayco_test_mode = True
+        company.save(update_fields=[
+            "acepta_pago_online", "epayco_public_key",
+            "epayco_p_cust_id_cliente", "epayco_p_key", "epayco_test_mode",
+        ])
+
+    def _pedido_demo(self, company, user, lineas, estado="pagado"):
+        with transaction.atomic():
+            pedido = PedidoModel.objects.create(
+                estado=estado, cliente_nombre="Cliente Demo", cliente_telefono="3000000000",
+                subtotal=Decimal("0"), total=Decimal("0"),
+                referencia_pago=f"PED-DEMO-{company.id}-{PedidoModel.objects.filter(tienda=company).count() + 1}",
+                tienda=company, creado_por=user,
+            )
+            total = Decimal("0")
+            for producto, cant in lineas:
+                sub = producto.valor * cant
+                PedidoDetalleModel.objects.create(
+                    pedido=pedido, producto=producto, nombre_producto=producto.nombre,
+                    cantidad=cant, valor_und=producto.valor, subtotal=sub,
+                    tienda=company, creado_por=user,
+                )
+                total += sub
+            pedido.subtotal = total
+            pedido.total = total
+            if estado == "pagado":
+                pedido.pagado_en = timezone.now()
+            pedido.save()
+        return pedido
 
     def _factura(self, company, user, lineas):
         with transaction.atomic():

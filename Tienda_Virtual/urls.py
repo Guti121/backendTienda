@@ -35,6 +35,7 @@ urlpatterns = [
     path('base/',  include('apps.base.api.urls')),
     path('store/', include('apps.myStore.api.urls')),
     path('catalogo/', include('apps.catalogo.api.urls')),
+    path('pagos/', include('apps.pagos.api.urls')),
     path('register/', RegisterUserView.as_view(), name='register'),
 ]
 

@@ -11,6 +11,9 @@ DEBUG = False
 ALLOWED_HOSTS = ['testserver']
 SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', 'test-secret-key-no-usar-en-prod')
 
+# Llave de cifrado fija para los tests (apps/pagos) — no depende de ningún .env.
+PAGOS_ENCRYPTION_KEY = '8aroJvLTH4Y6XVC9k1o33C8f2QYoS2VYpaqD4prdNoM='
+
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',

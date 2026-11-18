@@ -73,6 +73,18 @@ def make_caja(company, creador, monto_apertura="0"):
     )
 
 
+def make_pedido(company, estado="pendiente", referencia=None):
+    """Pedido online mínimo (sin detalles) para tests que no necesitan el
+    carrito completo."""
+    from apps.pagos.models import PedidoModel
+    return PedidoModel.objects.create(
+        estado=estado, cliente_nombre="Cliente Demo", cliente_telefono="3000000000",
+        subtotal=Decimal("10000"), total=Decimal("10000"),
+        referencia_pago=referencia or f"PED-TEST-{company.id}-{PedidoModel.objects.count()}",
+        tienda=company, creado_por=company.creator_user,
+    )
+
+
 def make_descuento(producto, creador, porcentaje="10", dias=7, activo=True, inicio=None):
     inicio = inicio or timezone.now()
     return DescuentoProducto.objects.create(

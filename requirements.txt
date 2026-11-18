@@ -10,6 +10,7 @@ click-plugins==1.1.1
 click-repl==0.3.0
 click==8.5.0
 colorama==0.4.6
+cryptography==46.0.3
 django-cors-headers==4.9.0
 django-storages==1.14.6
 Django==5.2.17

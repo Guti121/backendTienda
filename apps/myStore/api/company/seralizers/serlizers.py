@@ -50,6 +50,38 @@ class RetrieveCompanySerializer(serializers.ModelSerializer):
         read_only_fields = fields  # Opcion
 
 
+class PagoOnlineConfigSerializer(serializers.ModelSerializer):
+    """Config de pago en línea (ePayco) de la propia tienda. La llave privada
+    es write-only: nunca se devuelve ni en texto plano ni cifrada, solo un
+    estado enmascarado (`epayco_private_key_estado`)."""
+    epayco_private_key = serializers.CharField(
+        write_only=True, required=False, allow_blank=True)
+    epayco_private_key_estado = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Company
+        fields = ['acepta_pago_online', 'epayco_public_key',
+                  'epayco_p_cust_id_cliente', 'epayco_p_key', 'epayco_test_mode',
+                  'epayco_private_key', 'epayco_private_key_estado']
+
+    def get_epayco_private_key_estado(self, obj):
+        if not obj.epayco_private_key_cifrada:
+            return "sin configurar"
+        from apps.pagos.crypto import descifrar
+        try:
+            plano = descifrar(bytes(obj.epayco_private_key_cifrada))
+        except Exception:
+            return "configurada"
+        return f"configurada (termina en ••{plano[-4:]})" if len(plano) >= 4 else "configurada"
+
+    def update(self, instance, validated_data):
+        private_key = validated_data.pop('epayco_private_key', None)
+        if private_key:
+            from apps.pagos.crypto import cifrar
+            instance.epayco_private_key_cifrada = cifrar(private_key)
+        return super().update(instance, validated_data)
+
+
 class UpdateCompanySerializer(serializers.ModelSerializer):
     class Meta:
         model = Company  # Asegúrate de incluir el modelo

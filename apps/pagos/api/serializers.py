@@ -1,0 +1,47 @@
+from rest_framework import serializers
+
+from ..models import PedidoDetalleModel, PedidoModel
+
+
+class PedidoDetalleCreateSerializer(serializers.Serializer):
+    # Solo id + cantidad: el precio SIEMPRE se recalcula en el servidor desde
+    # el producto real, nunca se confía en lo que mande el cliente.
+    producto = serializers.IntegerField()
+    cantidad = serializers.IntegerField(min_value=1)
+
+
+class PedidoCreateSerializer(serializers.Serializer):
+    cliente_nombre = serializers.CharField(max_length=150)
+    cliente_telefono = serializers.CharField(max_length=20)
+    cliente_email = serializers.EmailField(required=False, allow_blank=True, default="")
+    cliente_direccion = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+    detalles = PedidoDetalleCreateSerializer(many=True)
+
+    def validate_detalles(self, value):
+        if not value:
+            raise serializers.ValidationError("El carrito está vacío.")
+        return value
+
+
+class PedidoDetalleSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = PedidoDetalleModel
+        fields = ['id', 'nombre_producto', 'cantidad', 'valor_und',
+                  'descuento_porcentaje', 'subtotal']
+
+
+class PedidoListSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = PedidoModel
+        fields = ['id', 'estado', 'cliente_nombre', 'cliente_telefono',
+                  'total', 'requiere_revision_stock', 'creado_en', 'pagado_en']
+
+
+class PedidoDetailSerializer(serializers.ModelSerializer):
+    detalles = PedidoDetalleSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = PedidoModel
+        fields = ['id', 'estado', 'cliente_nombre', 'cliente_telefono',
+                  'cliente_email', 'cliente_direccion', 'subtotal', 'total',
+                  'requiere_revision_stock', 'creado_en', 'pagado_en', 'detalles']

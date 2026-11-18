@@ -95,6 +95,17 @@ class Company(models.Model):
     catalog_color_accent_soft = models.CharField(
         max_length=7, blank=True, default="", validators=[hex_color_validator])
 
+    # ---- Pago en línea (ePayco) ----
+    # Cada tienda tiene su PROPIA cuenta de ePayco: la plata del cliente entra
+    # directo a esa cuenta, esta plataforma nunca la intermedia.
+    acepta_pago_online = models.BooleanField(default=False)
+    epayco_public_key = models.CharField(max_length=100, blank=True, default="")
+    # Token Fernet (ver apps/pagos/crypto.py); nunca se expone en ningún serializer.
+    epayco_private_key_cifrada = models.BinaryField(blank=True, null=True)
+    epayco_p_cust_id_cliente = models.CharField(max_length=50, blank=True, default="")
+    epayco_p_key = models.CharField(max_length=100, blank=True, default="")
+    epayco_test_mode = models.BooleanField(default=True)
+
     def clean(self):
         clean_name = self.name.lower().strip()
         if Company.objects.filter(name__iexact=clean_name).exclude(pk=self.pk).exists():
