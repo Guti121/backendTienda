@@ -51,34 +51,29 @@ class RetrieveCompanySerializer(serializers.ModelSerializer):
 
 
 class PagoOnlineConfigSerializer(serializers.ModelSerializer):
-    """Config de pago en línea (ePayco) de la propia tienda. La llave privada
-    es write-only: nunca se devuelve ni en texto plano ni cifrada, solo un
-    estado enmascarado (`epayco_private_key_estado`)."""
-    epayco_private_key = serializers.CharField(
+    """Config de pago en línea (Mercado Pago) de la propia tienda. El access
+    token es write-only: nunca se devuelve en texto plano ni cifrado, solo un
+    estado (`mercadopago_access_token_estado`) que dice si está configurado y
+    en qué modo (prueba/producción, según el prefijo del propio token)."""
+    mercadopago_access_token = serializers.CharField(
         write_only=True, required=False, allow_blank=True)
-    epayco_private_key_estado = serializers.SerializerMethodField()
+    mercadopago_access_token_estado = serializers.SerializerMethodField()
 
     class Meta:
         model = Company
-        fields = ['acepta_pago_online', 'epayco_public_key',
-                  'epayco_p_cust_id_cliente', 'epayco_p_key', 'epayco_test_mode',
-                  'epayco_private_key', 'epayco_private_key_estado']
+        fields = ['acepta_pago_online',
+                  'mercadopago_access_token', 'mercadopago_access_token_estado']
 
-    def get_epayco_private_key_estado(self, obj):
-        if not obj.epayco_private_key_cifrada:
-            return "sin configurar"
-        from apps.pagos.crypto import descifrar
-        try:
-            plano = descifrar(bytes(obj.epayco_private_key_cifrada))
-        except Exception:
-            return "configurada"
-        return f"configurada (termina en ••{plano[-4:]})" if len(plano) >= 4 else "configurada"
+    def get_mercadopago_access_token_estado(self, obj):
+        from apps.pagos.mercadopago import modo
+        m = modo(obj)
+        return f"configurada (modo {m})" if m else "sin configurar"
 
     def update(self, instance, validated_data):
-        private_key = validated_data.pop('epayco_private_key', None)
-        if private_key:
+        access_token = validated_data.pop('mercadopago_access_token', None)
+        if access_token:
             from apps.pagos.crypto import cifrar
-            instance.epayco_private_key_cifrada = cifrar(private_key)
+            instance.mercadopago_access_token_cifrado = cifrar(access_token)
         return super().update(instance, validated_data)
 
 

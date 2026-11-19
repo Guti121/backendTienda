@@ -1,41 +1,19 @@
-import hashlib
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.test import TestCase
 from rest_framework.test import APIClient
 
 from apps.base.tests.factories import make_company, make_product, make_tipo
+from apps.pagos.crypto import cifrar
 from apps.pagos.models import PedidoDetalleModel, PedidoModel
-
-P_CUST_ID = "12345"
-P_KEY = "llave-privada-de-prueba"
-
-
-def _firmar(**campos):
-    return hashlib.sha256("^".join([
-        P_CUST_ID, P_KEY,
-        str(campos.get("x_ref_payco", "")), str(campos.get("x_transaction_id", "")),
-        str(campos.get("x_amount", "")), str(campos.get("x_currency_code", "")),
-    ]).encode()).hexdigest()
-
-
-def _payload(referencia, estado="1", ref_payco="rp-1", transaction_id="tx-1", amount="10000"):
-    campos = dict(x_ref_payco=ref_payco, x_transaction_id=transaction_id,
-                  x_amount=amount, x_currency_code="COP")
-    return {
-        **campos,
-        "x_extra1": referencia,
-        "x_cod_transaction_state": estado,
-        "x_signature": _firmar(**campos),
-    }
 
 
 class PedidoWebhookTest(TestCase):
     def setUp(self):
         self.company, self.creador = make_company()
-        self.company.epayco_p_cust_id_cliente = P_CUST_ID
-        self.company.epayco_p_key = P_KEY
-        self.company.save(update_fields=["epayco_p_cust_id_cliente", "epayco_p_key"])
+        self.company.mercadopago_access_token_cifrado = cifrar("TEST-demo-token")
+        self.company.save(update_fields=["mercadopago_access_token_cifrado"])
         self.tipo = make_tipo(self.company, self.creador)
         self.producto = make_product(self.company, self.creador, valor="10000", stock=5, tipo=self.tipo)
         self.pedido = PedidoModel.objects.create(
@@ -50,43 +28,80 @@ class PedidoWebhookTest(TestCase):
         )
         self.client = APIClient()
 
+    def _notificar(self, estado_pago="approved", payment_id="mp-123", referencia=None):
+        referencia = referencia if referencia is not None else self.pedido.referencia_pago
+        pago = {"id": payment_id, "status": estado_pago, "external_reference": self.pedido.referencia_pago}
+        with patch("apps.pagos.api.views.mercadopago.consultar_pago", return_value=pago) as mock_consultar:
+            r = self.client.post(
+                f"/pagos/webhook/?referencia={referencia}&data.id={payment_id}",
+                {"action": "payment.updated", "data": {"id": payment_id}},
+                format="json",
+            )
+        return r, mock_consultar
+
     def test_webhook_aprobado_marca_pagado_y_descuenta_stock(self):
-        r = self.client.post("/pagos/webhook/", _payload(self.pedido.referencia_pago), format="json")
+        r, _ = self._notificar(estado_pago="approved")
         self.assertEqual(r.status_code, 200, r.data)
         self.pedido.refresh_from_db()
         self.producto.refresh_from_db()
         self.assertEqual(self.pedido.estado, "pagado")
         self.assertIsNotNone(self.pedido.pagado_en)
+        self.assertEqual(self.pedido.mercadopago_payment_id, "mp-123")
         self.assertEqual(self.producto.unidades_disponibles, 3)  # 5 - 2
         self.assertFalse(self.pedido.requiere_revision_stock)
 
     def test_webhook_rechazado_marca_fallido_sin_tocar_stock(self):
-        r = self.client.post("/pagos/webhook/", _payload(self.pedido.referencia_pago, estado="2"), format="json")
+        r, _ = self._notificar(estado_pago="rejected")
         self.assertEqual(r.status_code, 200, r.data)
         self.pedido.refresh_from_db()
         self.producto.refresh_from_db()
         self.assertEqual(self.pedido.estado, "fallido")
         self.assertEqual(self.producto.unidades_disponibles, 5)
 
-    def test_firma_invalida_400_no_muta_nada(self):
-        payload = _payload(self.pedido.referencia_pago)
-        payload["x_signature"] = "firma-invalida"
-        r = self.client.post("/pagos/webhook/", payload, format="json")
+    def test_pago_no_confirmable_400_no_muta_nada(self):
+        # consultar_pago devuelve None: HTTP falló o el payment_id no
+        # pertenece a la cuenta de esta tienda.
+        with patch("apps.pagos.api.views.mercadopago.consultar_pago", return_value=None):
+            r = self.client.post(
+                f"/pagos/webhook/?referencia={self.pedido.referencia_pago}&data.id=mp-999",
+                {}, format="json",
+            )
+        self.assertEqual(r.status_code, 400, r.data)
+        self.pedido.refresh_from_db()
+        self.assertEqual(self.pedido.estado, "pendiente")
+
+    def test_external_reference_no_coincide_400(self):
+        pago = {"id": "mp-1", "status": "approved", "external_reference": "OTRA-REFERENCIA"}
+        with patch("apps.pagos.api.views.mercadopago.consultar_pago", return_value=pago):
+            r = self.client.post(
+                f"/pagos/webhook/?referencia={self.pedido.referencia_pago}&data.id=mp-1",
+                {}, format="json",
+            )
         self.assertEqual(r.status_code, 400, r.data)
         self.pedido.refresh_from_db()
         self.assertEqual(self.pedido.estado, "pendiente")
 
     def test_referencia_desconocida_404(self):
-        r = self.client.post("/pagos/webhook/", _payload("PED-NO-EXISTE"), format="json")
+        r = self.client.post("/pagos/webhook/?referencia=PED-NO-EXISTE&data.id=mp-1", {}, format="json")
         self.assertEqual(r.status_code, 404, r.data)
 
+    def test_sin_referencia_400(self):
+        r = self.client.post("/pagos/webhook/", {}, format="json")
+        self.assertEqual(r.status_code, 400, r.data)
+
+    def test_notificacion_sin_payment_id_es_no_op(self):
+        r = self.client.post(f"/pagos/webhook/?referencia={self.pedido.referencia_pago}", {}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.pedido.refresh_from_db()
+        self.assertEqual(self.pedido.estado, "pendiente")
+
     def test_reintento_idempotente_no_vuelve_a_procesar(self):
-        r1 = self.client.post("/pagos/webhook/", _payload(self.pedido.referencia_pago), format="json")
+        r1, _ = self._notificar(estado_pago="approved", payment_id="mp-1")
         self.assertEqual(r1.status_code, 200, r1.data)
         self.producto.refresh_from_db()
         stock_tras_primer_webhook = self.producto.unidades_disponibles
 
-        r2 = self.client.post("/pagos/webhook/", _payload(self.pedido.referencia_pago), format="json")
+        r2, _ = self._notificar(estado_pago="approved", payment_id="mp-1")
         self.assertEqual(r2.status_code, 200, r2.data)
         self.producto.refresh_from_db()
         self.assertEqual(self.producto.unidades_disponibles, stock_tras_primer_webhook)
@@ -96,7 +111,7 @@ class PedidoWebhookTest(TestCase):
         self.producto.unidades_disponibles = 1
         self.producto.save(update_fields=["unidades_disponibles"])
 
-        r = self.client.post("/pagos/webhook/", _payload(self.pedido.referencia_pago), format="json")
+        r, _ = self._notificar(estado_pago="approved")
         self.assertEqual(r.status_code, 200, r.data)
         self.pedido.refresh_from_db()
         self.assertEqual(self.pedido.estado, "pagado")  # la plata ya entró, no se puede deshacer

@@ -17,13 +17,13 @@ load_dotenv(os.path.join(BASE_DIR, '.env'))
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = os.getenv('DJANGO_SECRET_KEY')
 
-# Cifrado de las llaves de ePayco de cada tienda (apps/pagos/crypto.py).
+# Cifrado del access_token de Mercado Pago de cada tienda (apps/pagos/crypto.py).
 # Obligatoria en producción (ver settings/production.py); con fallback de
 # desarrollo en local.py/test.py.
 PAGOS_ENCRYPTION_KEY = os.getenv('PAGOS_ENCRYPTION_KEY')
 
-# URLs públicas usadas para armar el checkout de ePayco (apps/pagos/epayco.py):
-# `BACKEND_PUBLIC_URL` es donde ePayco manda el webhook de confirmación,
+# URLs públicas usadas para armar el checkout de Mercado Pago (apps/pagos/mercadopago.py):
+# `BACKEND_PUBLIC_URL` es donde Mercado Pago manda el webhook de confirmación,
 # `CATALOG_WEB_BASE_URL` es a dónde redirige al cliente después de pagar.
 BACKEND_PUBLIC_URL = os.getenv('BACKEND_PUBLIC_URL', 'http://127.0.0.1:8000')
 CATALOG_WEB_BASE_URL = os.getenv('CATALOG_WEB_BASE_URL', 'http://localhost:3000')

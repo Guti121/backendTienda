@@ -9,8 +9,8 @@ MINUTOS_EXPIRACION_PENDIENTE = 30
 
 def expirar_pendientes(tienda=None):
     """Cancela los pedidos `pendiente` más viejos que
-    `MINUTOS_EXPIRACION_PENDIENTE` (carritos abandonados en ePayco que nunca
-    volvieron). Sin Celery Beat: se llama al leer (listar pedidos / consultar
+    `MINUTOS_EXPIRACION_PENDIENTE` (carritos abandonados en Mercado Pago que
+    nunca volvieron). Sin Celery Beat: se llama al leer (listar pedidos / consultar
     estado), mismo criterio "calcular/limpiar al leer" que ya usa
     `apps/inventario`."""
     limite = timezone.now() - timedelta(minutes=MINUTOS_EXPIRACION_PENDIENTE)

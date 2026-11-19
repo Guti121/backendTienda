@@ -8,7 +8,7 @@ from apps.myStore.models import BaseModel
 
 class PedidoModel(BaseModel):
     """Pedido creado por un cliente anónimo desde el catálogo público y pagado
-    con la cuenta de ePayco de la propia tienda.
+    con la cuenta de Mercado Pago de la propia tienda.
 
     `creado_por` (de `BaseModel`, FK obligatoria) se asigna como
     `tienda.creator_user` — un "actor de sistema" para dejar el pedido
@@ -31,16 +31,16 @@ class PedidoModel(BaseModel):
     subtotal = models.DecimalField(max_digits=10, decimal_places=0)
     total = models.DecimalField(max_digits=10, decimal_places=0)
 
-    # Generada por nosotros al crear el pedido; es lo que mandamos a ePayco
-    # para poder encontrar el pedido desde el webhook sin confiar en x_ref_payco.
+    # Generada por nosotros al crear el pedido; es lo que mandamos a Mercado
+    # Pago como `external_reference` y lo que vuelve en su notification_url
+    # (?referencia=...) para encontrar el pedido desde el webhook.
     referencia_pago = models.CharField(max_length=64, unique=True, db_index=True)
-    epayco_ref_payco = models.CharField(max_length=64, blank=True, default="", db_index=True)
-    epayco_transaction_id = models.CharField(max_length=64, blank=True, default="")
-    epayco_respuesta_raw = models.JSONField(blank=True, null=True)
+    mercadopago_payment_id = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    mercadopago_respuesta_raw = models.JSONField(blank=True, null=True)  # último GET /v1/payments/{id}
 
     # Pagó pero ya no había stock suficiente al momento de confirmar (se
     # vendió por otro canal mientras el pago estaba en curso): requiere que
-    # el staff lo resuelva a mano (posible reembolso manual en ePayco).
+    # el staff lo resuelva a mano (posible reembolso manual en Mercado Pago).
     requiere_revision_stock = models.BooleanField(default=False)
 
     pagado_en = models.DateTimeField(null=True, blank=True)

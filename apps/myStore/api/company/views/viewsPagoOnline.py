@@ -11,8 +11,9 @@ from apps.myStore.api.company.seralizers.serlizers import PagoOnlineConfigSerial
 
 
 class PagoOnlineConfigAPIView(UpdateAPIView):
-    """Config de pago en línea (ePayco) de la tienda del usuario autenticado.
-    Creator-only (igual de estricto que CompanyUpdateAPIView): es plata."""
+    """Config de pago en línea (Mercado Pago) de la tienda del usuario
+    autenticado. Creator-only (igual de estricto que CompanyUpdateAPIView):
+    es plata."""
     serializer_class = PagoOnlineConfigSerializer
     authentication_classes = [JWTAuthentication]
     permission_classes = [IsAuthenticated, isCreator]
@@ -29,7 +30,7 @@ class PagoOnlineConfigAPIView(UpdateAPIView):
     def patch(self, request, *args, **kwargs):
         company = self.get_object()
 
-        allowed_fields = set(self.get_serializer().fields) - {'epayco_private_key_estado'}
+        allowed_fields = set(self.get_serializer().fields) - {'mercadopago_access_token_estado'}
         data = {key: value for key, value in request.data.items() if key in allowed_fields}
 
         if not data:

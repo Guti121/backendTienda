@@ -35,8 +35,9 @@ ALLOWED_HOSTS = _csv('DJANGO_ALLOWED_HOSTS')
 CORS_ALLOWED_ORIGINS = _csv('DJANGO_CORS_ALLOWED_ORIGINS')
 CORS_ALLOW_CREDENTIALS = True
 
-# Llave de cifrado de las credenciales de ePayco de cada tienda (apps/pagos) —
-# obligatoria: sin ella no se puede ni guardar ni leer ninguna llave privada.
+# Llave de cifrado del access_token de Mercado Pago de cada tienda
+# (apps/pagos) — obligatoria: sin ella no se puede ni guardar ni leer ningún
+# token.
 PAGOS_ENCRYPTION_KEY = _required('PAGOS_ENCRYPTION_KEY')
 BACKEND_PUBLIC_URL = _required('BACKEND_PUBLIC_URL')
 CATALOG_WEB_BASE_URL = _required('CATALOG_WEB_BASE_URL')

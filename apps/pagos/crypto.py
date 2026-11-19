@@ -1,13 +1,13 @@
-"""Cifrado de la llave privada de ePayco de cada tienda.
+"""Cifrado del access_token de Mercado Pago de cada tienda.
 
 No existía cifrado de campos en el proyecto (`cryptography` solo aparecía
 transitivo, nunca importado por `apps/`). `Fernet` es simétrico y suficiente
-acá: solo el propio backend necesita volver a leer la llave en texto plano
-para firmar/verificar llamadas a ePayco.
+acá: solo el propio backend necesita volver a leer el token en texto plano
+para llamar a la API de Mercado Pago.
 
 Rotación de la llave `PAGOS_ENCRYPTION_KEY`: fuera de alcance. Si se rota,
-todo lo cifrado con la anterior queda ilegible y cada tienda debe repegar sus
-llaves de ePayco.
+todo lo cifrado con la anterior queda ilegible y cada tienda debe repegar su
+access_token de Mercado Pago.
 """
 from cryptography.fernet import Fernet
 from django.conf import settings

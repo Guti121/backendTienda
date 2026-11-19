@@ -30,6 +30,7 @@ python-dotenv==1.2.3
 pyzbar==0.1.9
 qrcode==8.2
 redis==8.1.0
+requests==2.34.2
 s3transfer==0.19.2
 six==1.17.0
 sqlparse==0.6.0

@@ -178,15 +178,12 @@ class Command(BaseCommand):
     def _habilitar_pago_online_si_falta(self, company):
         if company.acepta_pago_online:
             return
+        from apps.pagos.crypto import cifrar
         company.acepta_pago_online = True
-        company.epayco_public_key = "demo_pub_key"
-        company.epayco_p_cust_id_cliente = "demo_cust_id"
-        company.epayco_p_key = "demo_p_key"
-        company.epayco_test_mode = True
-        company.save(update_fields=[
-            "acepta_pago_online", "epayco_public_key",
-            "epayco_p_cust_id_cliente", "epayco_p_key", "epayco_test_mode",
-        ])
+        # Token demo con prefijo TEST- (no funcional) solo para que la
+        # pantalla "Pagos en línea" muestre "configurada (modo prueba)".
+        company.mercadopago_access_token_cifrado = cifrar("TEST-demo-access-token")
+        company.save(update_fields=["acepta_pago_online", "mercadopago_access_token_cifrado"])
 
     def _pedido_demo(self, company, user, lineas, estado="pagado"):
         with transaction.atomic():

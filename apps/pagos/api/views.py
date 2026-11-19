@@ -3,6 +3,7 @@ from collections import defaultdict
 from decimal import Decimal
 from uuid import uuid4
 
+import requests
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -19,7 +20,7 @@ from apps.base.api.user.viewsPermissions import IsWorkerOrCreator
 from apps.colletion.models import DescuentoProducto, ProductModel
 from apps.myStore.models import Company
 
-from .. import epayco
+from .. import mercadopago
 from ..models import PedidoDetalleModel, PedidoModel
 from ..services import expirar_pendientes
 from .serializers import (
@@ -34,7 +35,7 @@ class PedidoCreateView(CreateAPIView):
     """Crea un pedido anónimo desde el catálogo público. El stock NO se
     descuenta acá (recién al confirmarse el pago, ver PedidoWebhookView) —
     solo se valida que alcance, para no dejar stock "atascado" por un
-    checkout de ePayco que el cliente abandona."""
+    checkout de Mercado Pago que el cliente abandona."""
     serializer_class = PedidoCreateSerializer
     authentication_classes = []
     permission_classes = []
@@ -119,25 +120,35 @@ class PedidoCreateView(CreateAPIView):
             pedido.total = subtotal
             pedido.save(update_fields=['subtotal', 'total'])
 
-        checkout = epayco.build_checkout_params(company, pedido)
+        try:
+            checkout_url = mercadopago.crear_preferencia(company, pedido)
+        except requests.RequestException:
+            logger.exception("Error creando la preferencia de Mercado Pago (pedido %s)", pedido.id)
+            return Response(
+                {"error": "No se pudo iniciar el pago con Mercado Pago."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
         return Response({
             "pedido_id": pedido.id,
             "referencia_pago": pedido.referencia_pago,
             "total": pedido.total,
-            "checkout": checkout,
+            "checkout_url": checkout_url,
         }, status=status.HTTP_201_CREATED)
 
 
 class PedidoWebhookView(APIView):
-    """Confirmación server-to-server de ePayco. Idempotente: un reintento con
-    el mismo payload no vuelve a procesar nada."""
+    """Confirmación de Mercado Pago. El propio aviso no trae el estado real
+    del pago (ni a qué tienda pertenece) — `?referencia=` en la URL (ver
+    `mercadopago.crear_preferencia`) identifica el Pedido/tienda, y recién
+    ahí se confirma el pago llamando de vuelta a la API de Mercado Pago con
+    el access_token de ESA tienda. Idempotente: un reintento no vuelve a
+    procesar nada."""
     authentication_classes = []
     permission_classes = []
     throttle_classes = []
 
     def post(self, request):
-        payload = request.data
-        referencia = payload.get('x_extra1') or payload.get('extra1')
+        referencia = request.query_params.get('referencia')
         if not referencia:
             return Response({"error": "Falta referencia."}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -145,9 +156,22 @@ class PedidoWebhookView(APIView):
         if not pedido:
             return Response({"error": "Pedido no encontrado."}, status=status.HTTP_404_NOT_FOUND)
 
-        if not epayco.verify_webhook_signature(pedido.tienda, payload):
-            logger.warning("Firma inválida en webhook de pago, referencia=%s", referencia)
-            return Response({"error": "Firma inválida."}, status=status.HTTP_400_BAD_REQUEST)
+        payment_id = (
+            request.query_params.get('data.id')
+            or request.query_params.get('id')
+            or (request.data.get('data') or {}).get('id')
+        )
+        if not payment_id:
+            # Notificación de un tipo que no es "payment" (Mercado Pago manda
+            # varios tipos de evento) — no hay nada que confirmar todavía.
+            return Response({"ok": True}, status=status.HTTP_200_OK)
+
+        pago = mercadopago.consultar_pago(pedido.tienda, payment_id)
+        if not pago or str(pago.get('external_reference')) != pedido.referencia_pago:
+            logger.warning(
+                "No se pudo confirmar el pago %s para el pedido %s", payment_id, referencia,
+            )
+            return Response({"error": "No se pudo confirmar el pago."}, status=status.HTTP_400_BAD_REQUEST)
 
         with transaction.atomic():
             pedido = PedidoModel.objects.select_for_update().get(pk=pedido.pk)
@@ -155,11 +179,10 @@ class PedidoWebhookView(APIView):
                 # Reintento de un webhook ya procesado: no-op seguro.
                 return Response({"ok": True}, status=status.HTTP_200_OK)
 
-            pedido.epayco_ref_payco = str(payload.get('x_ref_payco', ''))
-            pedido.epayco_transaction_id = str(payload.get('x_transaction_id', ''))
-            pedido.epayco_respuesta_raw = payload if isinstance(payload, dict) else dict(payload)
+            pedido.mercadopago_payment_id = str(payment_id)
+            pedido.mercadopago_respuesta_raw = pago
 
-            if epayco.es_pago_aprobado(payload):
+            if mercadopago.es_pago_aprobado(pago):
                 pedido.estado = "pagado"
                 pedido.pagado_en = timezone.now()
 
