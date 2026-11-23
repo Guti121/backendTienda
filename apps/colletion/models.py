@@ -103,6 +103,10 @@ class ProductModel(BaseModel):
     disponible = models.BooleanField(default=True)
     numero_producto = models.CharField(max_length=5, unique=False, null=False, blank=True, db_index=True)
     publicar = models.BooleanField(default=False)
+    # Mercancía de un tercero que solo se exhibe/vende (consignación): el stock
+    # no se controla acá (se vende siempre, sin validar ni descontar
+    # `unidades_disponibles`) y no cuenta en la valoración de "mi" inventario.
+    es_consignacion = models.BooleanField(default=False)
 
     class Meta:
         indexes = [

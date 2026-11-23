@@ -192,7 +192,12 @@ class ResumenVentasMensualView(APIView):
 
 
 class InventarioProductos(APIView):
-    """GET /inventario/productos/ — valoración del stock activo (disponible=True)."""
+    """GET /inventario/productos/ — valoración del stock activo (disponible=True).
+
+    Los productos de consignación (`es_consignacion=True`, mercancía de un
+    tercero que solo se exhibe/vende) quedan FUERA de estos totales: no es
+    plata propia invertida en stock. Se reportan aparte en `consignacion`.
+    """
     authentication_classes = [JWTAuthentication]
     permission_classes = [IsAuthenticated, isCreator]
 
@@ -202,7 +207,7 @@ class InventarioProductos(APIView):
 
         products = (
             ProductModel.objects
-            .filter(tienda=owner_company, disponible=True)
+            .filter(tienda=owner_company, disponible=True, es_consignacion=False)
             .annotate(
                 subtotal_mayor=ExpressionWrapper(
                     F('unidades_disponibles') * F('valor_mayor'), output_field=pesos
@@ -223,11 +228,18 @@ class InventarioProductos(APIView):
             total_costos_fijos=Sum('subtotal_costos'),
         )
 
+        total_consignacion = ProductModel.objects.filter(
+            tienda=owner_company, disponible=True, es_consignacion=True,
+        ).count()
+
         return Response({
             "total_unidades_disponibles": totals["total_unidades"] or 0,
             "total_precio_mayor": totals["total_precio_mayor"] or 0,
             "total_precio_venta": totals["total_precio_venta"] or 0,
             "total_costos_fijos": totals["total_costos_fijos"] or 0,
+            "consignacion": {
+                "total_productos": total_consignacion,
+            },
         })
 
     # Compat: la app llama por POST (sin cuerpo). Alias de GET.

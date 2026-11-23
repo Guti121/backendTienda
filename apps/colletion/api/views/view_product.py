@@ -139,7 +139,12 @@ class ProductListFilterAPIView( generics.ListAPIView):
 
     def get_queryset(self):
         company = company_owner(self.request.user)
-        queryset = _productos_de(company).filter(unidades_disponibles__gt=0, disponible=True)
+        # La consignación se vende siempre (no se controla su stock): queda
+        # afuera del filtro por `unidades_disponibles__gt=0`.
+        queryset = _productos_de(company).filter(
+            Q(unidades_disponibles__gt=0) | Q(es_consignacion=True),
+            disponible=True,
+        )
         query = self.request.GET.get('q', None)
         if query:
             queryset = queryset.filter(_busqueda_producto_q(query, incluir_detalles=True))
@@ -234,9 +239,10 @@ class ProductUpdateApiView(generics.UpdateAPIView):
 
         # Si el producto maneja tallas, su stock es un agregado derivado
         # (ver ProductModel.recalcular_stock) — no se edita directo acá, se
-        # ajusta por talla (ver TallaUpdateStockView).
+        # ajusta por talla (ver TallaUpdateStockView). Si es consignación, el
+        # stock no se controla — tampoco se edita.
         data = request.data
-        if product.tallas.exists() and 'unidades_disponibles' in data:
+        if (product.tallas.exists() or product.es_consignacion) and 'unidades_disponibles' in data:
             data = data.copy()
             data.pop('unidades_disponibles')
 

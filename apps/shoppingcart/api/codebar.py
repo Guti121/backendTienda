@@ -41,7 +41,10 @@ def _buscar_producto_por_codigo(company, code, cantidad_raw, serializer_class):
                         status=status.HTTP_400_BAD_REQUEST)
 
     producto = barcode.product
-    if not producto.disponible or producto.unidades_disponibles < cantidad:
+    # La consignación se vende siempre, sin importar su stock.
+    if not producto.es_consignacion and (
+        not producto.disponible or producto.unidades_disponibles < cantidad
+    ):
         return Response({'error': 'No se encuentra disponible ese stock del producto'},
                         status=status.HTTP_400_BAD_REQUEST)
 

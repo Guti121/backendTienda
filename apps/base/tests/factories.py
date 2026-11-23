@@ -57,12 +57,13 @@ def make_tipo(company, creador, nombre="General", categoria=None):
 
 
 def make_product(company, creador, nombre="Producto A", stock=10, valor="1000",
-                 valor_mayor="500", tipo=None):
+                 valor_mayor="500", tipo=None, es_consignacion=False):
     tipo = tipo or make_tipo(company, creador)
     return ProductModel.objects.create(
         nombre=nombre, tipo_producto=tipo, detalles="x",
         valor_mayor=Decimal(valor_mayor), valor=Decimal(valor),
         unidades_disponibles=stock, tienda=company, creado_por=creador,
+        es_consignacion=es_consignacion,
     )
 
 

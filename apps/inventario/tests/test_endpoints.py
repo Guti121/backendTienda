@@ -218,3 +218,16 @@ class InventarioProductosTest(TestCase):
             self.assertEqual(r.status_code, 200)
             self.assertEqual(r.data["total_unidades_disponibles"], 10)
             self.assertEqual(Decimal(str(r.data["total_precio_venta"])), Decimal("1000"))
+
+    def test_consignacion_queda_fuera_del_total_propio_y_aparte(self):
+        make_product(self.company, self.creador, nombre="Propio",
+                     stock=10, valor="100", valor_mayor="60")
+        make_product(self.company, self.creador, nombre="De Un Tercero",
+                     stock=0, valor="100", valor_mayor="60", es_consignacion=True)
+
+        r = self.client.get("/inventario/productos/")
+        self.assertEqual(r.status_code, 200)
+        # El total "mío" no incluye la consignación.
+        self.assertEqual(r.data["total_unidades_disponibles"], 10)
+        self.assertEqual(Decimal(str(r.data["total_precio_venta"])), Decimal("1000"))
+        self.assertEqual(r.data["consignacion"]["total_productos"], 1)

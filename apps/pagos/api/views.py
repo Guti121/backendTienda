@@ -110,6 +110,9 @@ class PedidoCreateView(CreateAPIView):
                         "producto_nombre": producto.nombre, "talla": talla.talla,
                         "stock": talla.unidades_disponibles, "producto_id": producto_id,
                     }, status=status.HTTP_400_BAD_REQUEST)
+            elif producto.es_consignacion:
+                # Mercancía de un tercero: se vende siempre, sin validar stock.
+                pass
             elif producto.unidades_disponibles < cantidad:
                 return Response({
                     "error": "No hay suficiente stock para el producto.",
@@ -262,6 +265,9 @@ class PedidoWebhookView(APIView):
                             continue
                         talla.unidades_disponibles -= cantidad
                         productos_a_recalcular.add(producto_id)
+                    elif producto.es_consignacion:
+                        # Mercancía de un tercero: no se controla stock.
+                        pass
                     else:
                         if producto.unidades_disponibles < cantidad:
                             faltante = True

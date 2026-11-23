@@ -77,7 +77,7 @@ class ProductModelSerializer(serializers.ModelSerializer):
             'id', 'nombre', 'tipo_producto', 'detalles',
             'valor_mayor', 'valor_costos_fijos', 'valor',
             'unidades_disponibles', 'disponible', 'publicar',
-            'numero_producto', 'imagenes', 'tallas',
+            'numero_producto', 'imagenes', 'tallas', 'es_consignacion',
         ]
         # numero_producto se genera en el modelo; disponible/tienda/creado_por
         # los fija el servidor. El cliente no debe poder mandarlos.
@@ -113,9 +113,15 @@ class ProductModelSerializer(serializers.ModelSerializer):
         `float()` y `try/except` a mano), este `validate()` y `ProductModel.save()`.
         """
         tiene_tallas = bool(data.get('tallas'))
+        es_consignacion = bool(data.get('es_consignacion'))
+
+        if tiene_tallas and es_consignacion:
+            raise serializers.ValidationError(
+                {"es_consignacion": "Un producto de consignación no puede manejar tallas."}
+            )
 
         requeridos = ['nombre', 'tipo_producto', 'detalles', 'valor', 'valor_mayor']
-        if not tiene_tallas:
+        if not tiene_tallas and not es_consignacion:
             requeridos.append('unidades_disponibles')
         for field in requeridos:
             if data.get(field) in (None, ''):
@@ -130,8 +136,10 @@ class ProductModelSerializer(serializers.ModelSerializer):
                 {"valor": "El valor de venta debe ser superior al valor al por mayor."}
             )
         # Si maneja tallas, el stock sale de la suma de tallas (ver create()),
-        # no de `unidades_disponibles` suelto — no se valida acá.
-        if not tiene_tallas and data.get('unidades_disponibles', 0) <= 0:
+        # no de `unidades_disponibles` suelto — no se valida acá. Si es
+        # consignación, el stock no se controla (se vende sin tenerlo en
+        # cuenta) — tampoco se valida.
+        if not tiene_tallas and not es_consignacion and data.get('unidades_disponibles', 0) <= 0:
             raise serializers.ValidationError(
                 {"unidades_disponibles": "Las unidades disponibles deben ser mayores a 0."}
             )
@@ -146,6 +154,11 @@ class ProductModelSerializer(serializers.ModelSerializer):
         if tallas_data:
             # El stock real lo fija recalcular_stock() apenas se crean las
             # tallas; el valor de acá es solo el placeholder antes de eso.
+            validated_data['unidades_disponibles'] = 0
+        elif validated_data.get('es_consignacion'):
+            # No se controla stock: el número queda fijo y no se usa para
+            # validar ni descontar en ninguna venta (ver FacturasCreateView,
+            # PedidoCreateView/Webhook).
             validated_data['unidades_disponibles'] = 0
         producto = ProductModel.objects.create(**validated_data)
 
@@ -188,7 +201,7 @@ class ProductModelListFilterSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ProductModel
-        fields = ['id','imagen_principal','nombre','tipo_producto','categoria','detalles','valor','unidades_disponibles','numero_producto','descuento_porcentaje','valor_con_descuento','codigo_barras','publicar','tallas']
+        fields = ['id','imagen_principal','nombre','tipo_producto','categoria','detalles','valor','unidades_disponibles','numero_producto','descuento_porcentaje','valor_con_descuento','codigo_barras','publicar','tallas','es_consignacion']
 
     def to_representation(self, instance):
         representation = super().to_representation(instance)
@@ -234,7 +247,7 @@ class ProductModelRetrieveProductSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ProductModel
-        fields = ['id','imagenes','nombre','tipo_producto','categoria','detalles','valor','unidades_disponibles','numero_producto','descuento_porcentaje','valor_con_descuento','tallas']
+        fields = ['id','imagenes','nombre','tipo_producto','categoria','detalles','valor','unidades_disponibles','numero_producto','descuento_porcentaje','valor_con_descuento','tallas','es_consignacion']
 
     def to_representation(self, instance):
         representation = super().to_representation(instance)
@@ -263,7 +276,7 @@ class ProductModelRetrieveProductCreatorSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ProductModel
-        fields = ['id','nombre','imagenes','tipo_producto','categoria','detalles','valor','valor_mayor','valor_costos_fijos','unidades_disponibles','numero_producto','publicar','descuento_porcentaje','valor_con_descuento','tallas']
+        fields = ['id','nombre','imagenes','tipo_producto','categoria','detalles','valor','valor_mayor','valor_costos_fijos','unidades_disponibles','numero_producto','publicar','descuento_porcentaje','valor_con_descuento','tallas','es_consignacion']
 
     def get_descuento_porcentaje(self, obj):
         return _descuento_porcentaje_de(obj)

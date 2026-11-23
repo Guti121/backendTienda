@@ -119,6 +119,10 @@ class FacturasCreateView(CreateAPIView):
                             "producto_nombre": producto.nombre, "talla": talla.talla,
                             "stock": talla.unidades_disponibles, "producto_id": producto_id,
                         })
+                elif producto.es_consignacion:
+                    # Mercancía de un tercero: se vende siempre, sin validar
+                    # ni descontar stock (ver bucle de descuento más abajo).
+                    pass
                 elif not producto.disponible or producto.unidades_disponibles < cantidad_solicitada:
                     raise serializers.ValidationError({
                         "error": "No hay suficiente stock para el producto ",
@@ -133,7 +137,7 @@ class FacturasCreateView(CreateAPIView):
                     talla = tallas[talla_id]
                     talla.unidades_disponibles -= cantidad_solicitada
                     productos_a_recalcular.add(producto_id)
-                else:
+                elif not productos[producto_id].es_consignacion:
                     producto = productos[producto_id]
                     producto.unidades_disponibles -= cantidad_solicitada
                     if producto.unidades_disponibles == 0:
@@ -312,7 +316,7 @@ class FacturaDestroyView(DestroyAPIView):
                 productos = list(
                     ProductModel.objects
                     .select_for_update()
-                    .filter(id__in=a_reponer_producto.keys(), tienda=company)
+                    .filter(id__in=a_reponer_producto.keys(), tienda=company, es_consignacion=False)
                 )
                 for p in productos:
                     p.unidades_disponibles += a_reponer_producto[p.id]
