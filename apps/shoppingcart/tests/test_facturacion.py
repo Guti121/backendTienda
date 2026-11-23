@@ -209,6 +209,14 @@ class FacturaMetodoPagoTest(TestCase):
         r = self.client.get(f"/facturas/{factura_id}/")
         self.assertEqual(r.data["metodo_pago"], "transferencia")
 
+    def test_detail_incluye_el_nit_de_la_tienda(self):
+        p = make_product(self.company, self.creador, valor="1000", tipo=self.tipo)
+        r = self._venta([{"producto": p.id, "cantidad": 1}])
+        factura_id = r.data["factura_id"]
+
+        r = self.client.get(f"/facturas/{factura_id}/")
+        self.assertEqual(r.data["tienda_nit"], self.company.nit)
+
     def test_filtro_por_metodo_pago(self):
         p = make_product(self.company, self.creador, valor="1000", tipo=self.tipo)
         self._venta([{"producto": p.id, "cantidad": 1}], metodo_pago="efectivo")
