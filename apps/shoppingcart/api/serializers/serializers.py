@@ -3,6 +3,7 @@ from rest_framework import serializers
 from ...models import Factura, FacturaDetalle
 from apps.base.api.fields import redondear_pesos
 from apps.colletion.models import DescuentoProducto, ProductModel
+from apps.colletion.api.serializers.serializer import TallaModelSerializer
 from django.utils import timezone
 from babel.numbers import format_currency
 
@@ -39,7 +40,7 @@ class FacturaDetalleSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = FacturaDetalle
-        fields = ['id', 'nombre_producto','producto', 'cantidad','valor_und' ,'subtotal_cop','descuento_porcentaje']
+        fields = ['id', 'nombre_producto','producto', 'talla_nombre', 'cantidad','valor_und' ,'subtotal_cop','descuento_porcentaje']
 
 
     def get_subtotal_cop (self, obj):
@@ -84,7 +85,7 @@ class FacturaDetalleCreateSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = FacturaDetalle
-        fields = ['producto', 'cantidad', 'descuento_porcentaje']
+        fields = ['producto', 'talla', 'cantidad', 'descuento_porcentaje']
 
 class FacturaCreateSerializer(serializers.ModelSerializer):
 
@@ -150,6 +151,7 @@ class FacturaCreateSerializer(serializers.ModelSerializer):
             FacturaDetalle.objects.create(
                 factura=factura,
                 producto=producto,  # Asignamos el objeto Producto
+                talla=detalle_data.get('talla'),
                 cantidad=cantidad,
                 subtotal=subtotal,  # Asumiendo que tienes un campo subtotal en FacturaDetalle
                 descuento_porcentaje=pct_linea,
@@ -177,11 +179,12 @@ class ProductModelFilterSerializer(serializers.ModelSerializer):
     )
     descuento_porcentaje = serializers.SerializerMethodField()
     valor_con_descuento = serializers.SerializerMethodField()
+    tallas = TallaModelSerializer(many=True, read_only=True)
 
     class Meta:
         model = ProductModel
         fields = ['id', 'nombre', 'tipo_producto', 'categoria', 'detalles', 'valor', 'unidades_disponibles',
-                  'descuento_porcentaje', 'valor_con_descuento']
+                  'descuento_porcentaje', 'valor_con_descuento', 'tallas']
 
     def _promo_vigente(self, obj):
         # Lookup de un solo producto (un escaneo = un producto): una query

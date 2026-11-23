@@ -9,7 +9,7 @@ from Tienda_Virtual.globalFunctions import company_owner
 from Tienda_Virtual.dateutils import day_bounds, month_bounds
 from apps.shoppingcart.models import CajaModel, Factura, FacturaDetalle
 from apps.base.api.user.viewsPermissions import IsAdminOrCreator, IsWorkerOrCreator, isCreator
-from apps.colletion.models import ProductModel
+from apps.colletion.models import ProductModel, TallaModel
 from .serializers.serializers import FacturaListSerializer, FacturaSerializer,FacturaCreateSerializer
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework.permissions import IsAuthenticated
@@ -50,31 +50,76 @@ class FacturasCreateView(CreateAPIView):
         if not detalles:  # Si no envían detalles
             raise ValueError('Carrito Vacio')
 
-        # Agrupar cantidades por producto (por si el mismo producto viene en
-        # varias líneas del carrito).
-        productos_a_procesar = defaultdict(int)
+        # Agrupar cantidades por (producto, talla) — `talla` es None si el
+        # producto no maneja tallas. Dos líneas del mismo producto/talla en
+        # el carrito se suman.
+        lineas_a_procesar = defaultdict(int)
+        producto_ids = set()
+        talla_ids = set()
         for detalle in detalles:
-            productos_a_procesar[detalle['producto'].id] += detalle['cantidad']
+            producto_id = detalle['producto'].id
+            talla = detalle.get('talla')
+            talla_id = talla.id if talla else None
+            lineas_a_procesar[(producto_id, talla_id)] += detalle['cantidad']
+            producto_ids.add(producto_id)
+            if talla_id:
+                talla_ids.add(talla_id)
 
         # Verificación de stock, descuento y creación de la factura dentro de una
         # sola transacción. `select_for_update()` bloquea las filas de producto
-        # hasta el commit, de modo que dos ventas simultáneas del mismo producto
-        # no puedan dejar el stock negativo (sobreventa).
+        # (y de talla, si aplica) hasta el commit, de modo que dos ventas
+        # simultáneas no puedan dejar el stock negativo (sobreventa).
         with transaction.atomic():
             productos = {
                 p.id: p
                 for p in ProductModel.objects
                     .select_for_update()
-                    .filter(id__in=productos_a_procesar.keys(), tienda=company)
+                    .filter(id__in=producto_ids, tienda=company)
             }
+            tallas = {
+                t.id: t
+                for t in TallaModel.objects
+                    .select_for_update()
+                    .filter(id__in=talla_ids, tienda=company)
+            }
+            # Productos que manejan tallas (tienen al menos una fila) — una
+            # sola query en vez de un .exists() por producto.
+            productos_con_talla = set(
+                TallaModel.objects.filter(producto_id__in=producto_ids)
+                .values_list('producto_id', flat=True).distinct()
+            )
 
-            for producto_id, cantidad_solicitada in productos_a_procesar.items():
+            for (producto_id, talla_id), cantidad_solicitada in lineas_a_procesar.items():
                 producto = productos.get(producto_id)
                 if producto is None:
                     raise ProductModel.DoesNotExist(
                         f"Producto {producto_id} no encontrado en esta tienda."
                     )
-                if not producto.disponible or producto.unidades_disponibles < cantidad_solicitada:
+                maneja_tallas = producto_id in productos_con_talla
+                if maneja_tallas and talla_id is None:
+                    raise serializers.ValidationError({
+                        "error": "Este producto tiene tallas, elegí una.",
+                        "producto_id": producto_id,
+                    })
+                if not maneja_tallas and talla_id is not None:
+                    raise serializers.ValidationError({
+                        "error": "Este producto no maneja tallas.",
+                        "producto_id": producto_id,
+                    })
+                if maneja_tallas:
+                    talla = tallas.get(talla_id)
+                    if talla is None or talla.producto_id != producto_id:
+                        raise serializers.ValidationError({
+                            "error": "La talla elegida no es válida para este producto.",
+                            "producto_id": producto_id,
+                        })
+                    if talla.unidades_disponibles < cantidad_solicitada:
+                        raise serializers.ValidationError({
+                            "error": "No hay suficiente stock para esa talla.",
+                            "producto_nombre": producto.nombre, "talla": talla.talla,
+                            "stock": talla.unidades_disponibles, "producto_id": producto_id,
+                        })
+                elif not producto.disponible or producto.unidades_disponibles < cantidad_solicitada:
                     raise serializers.ValidationError({
                         "error": "No hay suficiente stock para el producto ",
                         "producto_nombre": producto.nombre,
@@ -82,17 +127,36 @@ class FacturasCreateView(CreateAPIView):
                         "producto_id": producto_id,
                     })
 
-            for producto_id, cantidad_solicitada in productos_a_procesar.items():
-                producto = productos[producto_id]
-                producto.unidades_disponibles -= cantidad_solicitada
-                if producto.unidades_disponibles == 0:
-                    producto.disponible = False
+            productos_a_recalcular = set()
+            for (producto_id, talla_id), cantidad_solicitada in lineas_a_procesar.items():
+                if talla_id is not None:
+                    talla = tallas[talla_id]
+                    talla.unidades_disponibles -= cantidad_solicitada
+                    productos_a_recalcular.add(producto_id)
+                else:
+                    producto = productos[producto_id]
+                    producto.unidades_disponibles -= cantidad_solicitada
+                    if producto.unidades_disponibles == 0:
+                        producto.disponible = False
 
-            # bulk_update evita llamar a ProductModel.save() por cada producto
-            # (que regeneraría códigos de barras); solo tocamos las columnas de stock.
-            ProductModel.objects.bulk_update(
-                productos.values(), ['unidades_disponibles', 'disponible']
-            )
+            # bulk_update evita llamar a .save() por fila (que para ProductModel
+            # regeneraría códigos de barras, y no dispara señales) — por eso el
+            # stock agregado de los productos con talla se recalcula explícito
+            # después, no vía señal.
+            if talla_ids:
+                TallaModel.objects.bulk_update(
+                    [t for t in tallas.values() if t.id in {tid for (_, tid) in lineas_a_procesar if tid}],
+                    ['unidades_disponibles'],
+                )
+            productos_sin_talla = [
+                productos[pid] for (pid, tid) in lineas_a_procesar if tid is None
+            ]
+            if productos_sin_talla:
+                ProductModel.objects.bulk_update(
+                    productos_sin_talla, ['unidades_disponibles', 'disponible']
+                )
+            for producto_id in productos_a_recalcular:
+                productos[producto_id].recalcular_stock()
 
             serializer.save(creado_por=self.request.user, tienda=company, caja=caja_abierta)
             
@@ -232,33 +296,51 @@ class FacturaDestroyView(DestroyAPIView):
         # los productos para que una venta simultánea no pise la reposición. Si algo
         # falla, rollback completo (no queda factura borrada con stock sin reponer).
         with transaction.atomic():
-            a_reponer = defaultdict(int)
-            for producto_id, cantidad in (
+            a_reponer_producto = defaultdict(int)
+            a_reponer_talla = defaultdict(int)
+            for producto_id, talla_id, cantidad in (
                 FacturaDetalle.objects
                 .filter(factura=instance, tienda=company)
-                .values_list('producto_id', 'cantidad')
+                .values_list('producto_id', 'talla_id', 'cantidad')
             ):
-                if producto_id is not None:
-                    a_reponer[producto_id] += cantidad
+                if talla_id is not None:
+                    a_reponer_talla[talla_id] += cantidad
+                elif producto_id is not None:
+                    a_reponer_producto[producto_id] += cantidad
 
-            if a_reponer:
+            if a_reponer_producto:
                 productos = list(
                     ProductModel.objects
                     .select_for_update()
-                    .filter(id__in=a_reponer.keys(), tienda=company)
+                    .filter(id__in=a_reponer_producto.keys(), tienda=company)
                 )
                 for p in productos:
-                    p.unidades_disponibles += a_reponer[p.id]
+                    p.unidades_disponibles += a_reponer_producto[p.id]
                     if p.unidades_disponibles > 0:
                         p.disponible = True
                 ProductModel.objects.bulk_update(
                     productos, ['unidades_disponibles', 'disponible']
                 )
 
+            if a_reponer_talla:
+                tallas = list(
+                    TallaModel.objects
+                    .select_for_update()
+                    .filter(id__in=a_reponer_talla.keys(), tienda=company)
+                )
+                for t in tallas:
+                    t.unidades_disponibles += a_reponer_talla[t.id]
+                TallaModel.objects.bulk_update(tallas, ['unidades_disponibles'])
+                # bulk_update no dispara señal: recalcular el agregado del
+                # producto a mano (mismo criterio que al facturar).
+                productos_afectados = {t.producto_id for t in tallas}
+                for p in ProductModel.objects.filter(id__in=productos_afectados):
+                    p.recalcular_stock()
+
             logger.info(
-                "Factura %s eliminada por %s (tienda %s); stock repuesto en %d producto(s)",
+                "Factura %s eliminada por %s (tienda %s); stock repuesto en %d producto(s) y %d talla(s)",
                 instance.id, getattr(self.request.user, 'email', self.request.user),
-                company.id, len(a_reponer),
+                company.id, len(a_reponer_producto), len(a_reponer_talla),
             )
             instance.delete()
 

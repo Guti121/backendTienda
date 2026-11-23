@@ -7,7 +7,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 
 from apps.base.models import CustomUser, TipoUsuario, UserProfile
-from apps.colletion.models import CategoryModel, DescuentoProducto, ProductModel, TypeProductModel
+from apps.colletion.models import CategoryModel, DescuentoProducto, ProductModel, TallaModel, TypeProductModel
 from apps.myStore.models import Company
 from apps.shoppingcart.models import CajaModel
 
@@ -64,6 +64,18 @@ def make_product(company, creador, nombre="Producto A", stock=10, valor="1000",
         valor_mayor=Decimal(valor_mayor), valor=Decimal(valor),
         unidades_disponibles=stock, tienda=company, creado_por=creador,
     )
+
+
+def make_talla(producto, creador, talla="M", stock=5):
+    """Crea una talla y recalcula el agregado del producto (igual que hacen
+    las vistas reales — no depende de la señal, que usa on_commit y no corre
+    dentro de un TestCase normal)."""
+    t = TallaModel.objects.create(
+        producto=producto, talla=talla, unidades_disponibles=stock,
+        tienda=producto.tienda, creado_por=creador,
+    )
+    producto.recalcular_stock()
+    return t
 
 
 def make_caja(company, creador, monto_apertura="0"):

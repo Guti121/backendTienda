@@ -2,6 +2,7 @@ from django.urls import path
 from apps.colletion.api.views.view_config_price import ConfigProductoRetrieveAPIView, CreacionParametrosAPIView, EliminacionParametrosAPIView, PrecioSugeridoAPIView
 from apps.colletion.api.views.view_descuento import DescuentoProductoCreateView, DescuentoProductoDestroyView, DescuentoProductoListView, DescuentoProductoUpdateView
 from apps.colletion.api.views.view_product import ProductCreateView,ProductDestroyAPIView,ListProductAPIView, ProductFilterAdminAPIView,ProductListFilterAPIView,ProductRetrieveAPIView, ProductUpdateApiView
+from apps.colletion.api.views.view_talla import TallaCreateView, TallaDestroyView, TallaUpdateStockView
 from apps.colletion.api.views.view_typeproduct import TypeProductCreateView,TypeProductDestroyAPIView, TypeProductFilterAdminAPIView, TypeProductListView
 from apps.colletion.api.views.view_category import CategoryCreateView, CategoryDestroyAPIView, CategoryFilterAdminAPIView, CategoryListView, CategoryUpdateAPIView
 
@@ -14,6 +15,10 @@ urlpatterns=[
     path('destroyproduct/<int:pk>/', ProductDestroyAPIView.as_view(), name='Destroy product'),
     path('create/', ProductCreateView.as_view(), name='create colletions'),
     path('updateProduct/<int:pk>/', ProductUpdateApiView.as_view(),name='Update Product'),
+
+    path('producto/<int:producto_id>/talla/', TallaCreateView.as_view(), name='create talla'),
+    path('talla/<int:pk>/', TallaUpdateStockView.as_view(), name='update talla'),
+    path('talla/<int:pk>/destroy/', TallaDestroyView.as_view(), name='destroy talla'),
 
     path('createtype/', TypeProductCreateView.as_view(), name='create type product'),
     path('destroytypeProduct/<int:pk>/', TypeProductDestroyAPIView.as_view(), name='Destroy type product'),

@@ -18,11 +18,11 @@ from rest_framework_simplejwt.authentication import JWTAuthentication
 
 def _productos_de(company):
     """Queryset base de productos de una tienda, con las relaciones que usan los
-    serializers ya cargadas (evita N+1 por 'tipo_producto' e 'imagenes')."""
+    serializers ya cargadas (evita N+1 por 'tipo_producto', 'imagenes' y 'tallas')."""
     return (ProductModel.objects
             .filter(tienda=company)
             .select_related('tipo_producto', 'tipo_producto__categoria', 'producto')
-            .prefetch_related('imagenes', DescuentoProducto.prefetch_vigentes())
+            .prefetch_related('imagenes', 'tallas', DescuentoProducto.prefetch_vigentes())
             .order_by('id'))  # orden estable por defecto (paginación determinista)
 
 
@@ -232,9 +232,17 @@ class ProductUpdateApiView(generics.UpdateAPIView):
         if not product:
             return Response({'error': 'Producto no encontrado.'}, status=status.HTTP_404_NOT_FOUND)
 
-        serializer = self.get_serializer(product, data=request.data, partial=True)
+        # Si el producto maneja tallas, su stock es un agregado derivado
+        # (ver ProductModel.recalcular_stock) — no se edita directo acá, se
+        # ajusta por talla (ver TallaUpdateStockView).
+        data = request.data
+        if product.tallas.exists() and 'unidades_disponibles' in data:
+            data = data.copy()
+            data.pop('unidades_disponibles')
+
+        serializer = self.get_serializer(product, data=data, partial=True)
         if serializer.is_valid():
-            unidades_disponibles = request.data.get('unidades_disponibles')
+            unidades_disponibles = data.get('unidades_disponibles')
             if unidades_disponibles is not None:
                 unidades_disponibles = int(unidades_disponibles)
                 product.disponible = unidades_disponibles > 0

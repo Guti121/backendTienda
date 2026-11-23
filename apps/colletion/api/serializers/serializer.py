@@ -4,7 +4,7 @@ from django.utils import timezone
 from Tienda_Virtual.globalFunctions import company_owner
 from rest_framework import serializers
 from apps.base.api.fields import PesosField, redondear_pesos
-from ...models import Bar_codeModel, CategoryModel, ProductImage, ProductModel,TypeProductModel
+from ...models import Bar_codeModel, CategoryModel, ProductImage, ProductModel, TallaModel, TypeProductModel
 
 
 def _descuento_vigente_de(obj):
@@ -52,12 +52,24 @@ class ProductImageSerializer(serializers.ModelSerializer):
         fields = ['imagen', 'principal']
 
 
+class TallaModelSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = TallaModel
+        fields = ['id', 'talla', 'unidades_disponibles']
+        read_only_fields = ['id']
+
+
 class ProductModelSerializer(serializers.ModelSerializer):
     imagenes = ProductImageSerializer(many=True, write_only=True, required=False)
     # Pesos enteros: tolera y redondea entradas con decimales.
     valor = PesosField(max_digits=10)
     valor_mayor = PesosField(max_digits=10)
     valor_costos_fijos = PesosField(max_digits=10, required=False)
+    # Lista opcional [{talla, unidades_disponibles}, ...]. Llega como JSON
+    # (string) porque el alta es multipart (hay imágenes) — JSONField ya sabe
+    # parsear un string JSON además de un objeto nativo.
+    tallas = serializers.JSONField(required=False, write_only=True, default=list)
+    unidades_disponibles = serializers.IntegerField(required=False)
 
     class Meta:
         model = ProductModel
@@ -65,11 +77,34 @@ class ProductModelSerializer(serializers.ModelSerializer):
             'id', 'nombre', 'tipo_producto', 'detalles',
             'valor_mayor', 'valor_costos_fijos', 'valor',
             'unidades_disponibles', 'disponible', 'publicar',
-            'numero_producto', 'imagenes',
+            'numero_producto', 'imagenes', 'tallas',
         ]
         # numero_producto se genera en el modelo; disponible/tienda/creado_por
         # los fija el servidor. El cliente no debe poder mandarlos.
         read_only_fields = ['id', 'numero_producto', 'disponible']
+
+    def validate_tallas(self, value):
+        if not value:
+            return []
+        if not isinstance(value, list):
+            raise serializers.ValidationError("Formato inválido.")
+        nombres = set()
+        limpio = []
+        for fila in value:
+            talla = str(fila.get('talla', '')).strip() if isinstance(fila, dict) else ''
+            if not talla:
+                raise serializers.ValidationError("Cada talla necesita un nombre.")
+            if talla.lower() in nombres:
+                raise serializers.ValidationError(f"La talla '{talla}' está repetida.")
+            nombres.add(talla.lower())
+            try:
+                unidades = int(fila.get('unidades_disponibles', 0))
+            except (TypeError, ValueError):
+                raise serializers.ValidationError(f"Unidades inválidas para la talla '{talla}'.")
+            if unidades < 0:
+                raise serializers.ValidationError(f"Unidades inválidas para la talla '{talla}'.")
+            limpio.append({'talla': talla, 'unidades_disponibles': unidades})
+        return limpio
 
     def validate(self, data):
         """Única fuente de validación del alta de producto.
@@ -77,7 +112,12 @@ class ProductModelSerializer(serializers.ModelSerializer):
         Antes esto estaba repartido entre `ProductCreateView.create()` (con
         `float()` y `try/except` a mano), este `validate()` y `ProductModel.save()`.
         """
-        for field in ('nombre', 'tipo_producto', 'detalles', 'valor', 'valor_mayor', 'unidades_disponibles'):
+        tiene_tallas = bool(data.get('tallas'))
+
+        requeridos = ['nombre', 'tipo_producto', 'detalles', 'valor', 'valor_mayor']
+        if not tiene_tallas:
+            requeridos.append('unidades_disponibles')
+        for field in requeridos:
             if data.get(field) in (None, ''):
                 raise serializers.ValidationError({field: f"El campo '{field}' es requerido."})
 
@@ -89,7 +129,9 @@ class ProductModelSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"valor": "El valor de venta debe ser superior al valor al por mayor."}
             )
-        if data['unidades_disponibles'] <= 0:
+        # Si maneja tallas, el stock sale de la suma de tallas (ver create()),
+        # no de `unidades_disponibles` suelto — no se valida acá.
+        if not tiene_tallas and data.get('unidades_disponibles', 0) <= 0:
             raise serializers.ValidationError(
                 {"unidades_disponibles": "Las unidades disponibles deben ser mayores a 0."}
             )
@@ -100,7 +142,23 @@ class ProductModelSerializer(serializers.ModelSerializer):
         request = self.context.get('request')
         files = request.FILES.getlist('imagenes')  # recupera todos los archivos enviados
         company= company_owner(request.user)
+        tallas_data = validated_data.pop('tallas', [])
+        if tallas_data:
+            # El stock real lo fija recalcular_stock() apenas se crean las
+            # tallas; el valor de acá es solo el placeholder antes de eso.
+            validated_data['unidades_disponibles'] = 0
         producto = ProductModel.objects.create(**validated_data)
+
+        if tallas_data:
+            TallaModel.objects.bulk_create([
+                TallaModel(
+                    producto=producto, talla=fila['talla'],
+                    unidades_disponibles=fila['unidades_disponibles'],
+                    tienda=company, creado_por=request.user,
+                )
+                for fila in tallas_data
+            ])
+            producto.recalcular_stock()
 
         if len(files) > 5:
             raise serializers.ValidationError("No puedes subir más de 5 imágenes por producto.")
@@ -126,10 +184,11 @@ class ProductModelListFilterSerializer(serializers.ModelSerializer):
     valor_con_descuento = serializers.SerializerMethodField()
     codigo_barras = serializers.SerializerMethodField()
     categoria = serializers.SerializerMethodField()
+    tallas = TallaModelSerializer(many=True, read_only=True)
 
     class Meta:
         model = ProductModel
-        fields = ['id','imagen_principal','nombre','tipo_producto','categoria','detalles','valor','unidades_disponibles','numero_producto','descuento_porcentaje','valor_con_descuento','codigo_barras','publicar']
+        fields = ['id','imagen_principal','nombre','tipo_producto','categoria','detalles','valor','unidades_disponibles','numero_producto','descuento_porcentaje','valor_con_descuento','codigo_barras','publicar','tallas']
 
     def to_representation(self, instance):
         representation = super().to_representation(instance)
@@ -170,11 +229,12 @@ class ProductModelRetrieveProductSerializer(serializers.ModelSerializer):
     descuento_porcentaje = serializers.SerializerMethodField()
     valor_con_descuento = serializers.SerializerMethodField()
     categoria = serializers.SerializerMethodField()
+    tallas = TallaModelSerializer(many=True, read_only=True)
 
 
     class Meta:
         model = ProductModel
-        fields = ['id','imagenes','nombre','tipo_producto','categoria','detalles','valor','unidades_disponibles','numero_producto','descuento_porcentaje','valor_con_descuento']
+        fields = ['id','imagenes','nombre','tipo_producto','categoria','detalles','valor','unidades_disponibles','numero_producto','descuento_porcentaje','valor_con_descuento','tallas']
 
     def to_representation(self, instance):
         representation = super().to_representation(instance)
@@ -199,10 +259,11 @@ class ProductModelRetrieveProductCreatorSerializer(serializers.ModelSerializer):
     descuento_porcentaje = serializers.SerializerMethodField()
     valor_con_descuento = serializers.SerializerMethodField()
     categoria = serializers.SerializerMethodField()
+    tallas = TallaModelSerializer(many=True, read_only=True)
 
     class Meta:
         model = ProductModel
-        fields = ['id','nombre','imagenes','tipo_producto','categoria','detalles','valor','valor_mayor','valor_costos_fijos','unidades_disponibles','numero_producto','publicar','descuento_porcentaje','valor_con_descuento']
+        fields = ['id','nombre','imagenes','tipo_producto','categoria','detalles','valor','valor_mayor','valor_costos_fijos','unidades_disponibles','numero_producto','publicar','descuento_porcentaje','valor_con_descuento','tallas']
 
     def get_descuento_porcentaje(self, obj):
         return _descuento_porcentaje_de(obj)

@@ -17,7 +17,7 @@ from rest_framework_simplejwt.authentication import JWTAuthentication
 from Tienda_Virtual.globalFunctions import company_owner
 from apps.base.api.fields import redondear_pesos
 from apps.base.api.user.viewsPermissions import IsWorkerOrCreator
-from apps.colletion.models import DescuentoProducto, ProductModel
+from apps.colletion.models import DescuentoProducto, ProductModel, TallaModel
 from apps.myStore.models import Company
 
 from .. import mercadopago
@@ -54,24 +54,63 @@ class PedidoCreateView(CreateAPIView):
             )
 
         detalles_data = data['detalles']
-        cantidades = defaultdict(int)
+        cantidades = defaultdict(int)  # (producto_id, talla_id) -> cantidad
+        producto_ids = set()
+        talla_ids = set()
         for d in detalles_data:
-            cantidades[d['producto']] += d['cantidad']
+            talla_id = d.get('talla')
+            cantidades[(d['producto'], talla_id)] += d['cantidad']
+            producto_ids.add(d['producto'])
+            if talla_id:
+                talla_ids.add(talla_id)
 
         productos = {
             p.id: p
             for p in ProductModel.objects.filter(
-                id__in=cantidades.keys(), tienda=company, disponible=True, publicar=True,
+                id__in=producto_ids, tienda=company, disponible=True, publicar=True,
             )
         }
-        for producto_id, cantidad in cantidades.items():
+        tallas = {
+            t.id: t
+            for t in TallaModel.objects.filter(id__in=talla_ids, tienda=company)
+        }
+        productos_con_talla = set(
+            TallaModel.objects.filter(producto_id__in=producto_ids)
+            .values_list('producto_id', flat=True).distinct()
+        )
+
+        for (producto_id, talla_id), cantidad in cantidades.items():
             producto = productos.get(producto_id)
             if producto is None:
                 return Response(
                     {"error": f"Producto {producto_id} no encontrado en esta tienda."},
                     status=status.HTTP_404_NOT_FOUND,
                 )
-            if producto.unidades_disponibles < cantidad:
+            maneja_tallas = producto_id in productos_con_talla
+            if maneja_tallas and talla_id is None:
+                return Response(
+                    {"error": "Este producto tiene tallas, elegí una.", "producto_id": producto_id},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not maneja_tallas and talla_id is not None:
+                return Response(
+                    {"error": "Este producto no maneja tallas.", "producto_id": producto_id},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if maneja_tallas:
+                talla = tallas.get(talla_id)
+                if talla is None or talla.producto_id != producto_id:
+                    return Response(
+                        {"error": "La talla elegida no es válida para este producto.", "producto_id": producto_id},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if talla.unidades_disponibles < cantidad:
+                    return Response({
+                        "error": "No hay suficiente stock para esa talla.",
+                        "producto_nombre": producto.nombre, "talla": talla.talla,
+                        "stock": talla.unidades_disponibles, "producto_id": producto_id,
+                    }, status=status.HTTP_400_BAD_REQUEST)
+            elif producto.unidades_disponibles < cantidad:
                 return Response({
                     "error": "No hay suficiente stock para el producto.",
                     "producto_nombre": producto.nombre,
@@ -103,13 +142,15 @@ class PedidoCreateView(CreateAPIView):
             )
 
             subtotal = Decimal('0')
-            for producto_id, cantidad in cantidades.items():
+            for (producto_id, talla_id), cantidad in cantidades.items():
                 producto = productos[producto_id]
+                talla = tallas.get(talla_id) if talla_id else None
                 pct = promos_vigentes.get(producto_id, Decimal('0'))
                 valor_und = redondear_pesos(producto.valor * (1 - pct / 100))
                 linea_subtotal = valor_und * cantidad
                 PedidoDetalleModel.objects.create(
                     pedido=pedido, producto=producto, nombre_producto=producto.nombre,
+                    talla=talla, talla_nombre=talla.talla if talla else '',
                     cantidad=cantidad, valor_und=valor_und,
                     descuento_porcentaje=pct, subtotal=linea_subtotal,
                     tienda=company, creado_por=company.creator_user,
@@ -186,31 +227,59 @@ class PedidoWebhookView(APIView):
                 pedido.estado = "pagado"
                 pedido.pagado_en = timezone.now()
 
-                cantidades = defaultdict(int)
+                cantidades = defaultdict(int)  # (producto_id, talla_id) -> cantidad
                 producto_ids = []
+                talla_ids = []
                 for detalle in pedido.detalles.all():
                     if detalle.producto_id:
-                        cantidades[detalle.producto_id] += detalle.cantidad
+                        cantidades[(detalle.producto_id, detalle.talla_id)] += detalle.cantidad
                         producto_ids.append(detalle.producto_id)
+                        if detalle.talla_id:
+                            talla_ids.append(detalle.talla_id)
 
                 productos = {
                     p.id: p
                     for p in ProductModel.objects.select_for_update()
                         .filter(id__in=producto_ids, tienda=pedido.tienda)
                 }
+                tallas = {
+                    t.id: t
+                    for t in TallaModel.objects.select_for_update()
+                        .filter(id__in=talla_ids, tienda=pedido.tienda)
+                }
                 faltante = False
-                for producto_id, cantidad in cantidades.items():
+                productos_a_recalcular = set()
+                productos_sin_talla_tocados = []
+                for (producto_id, talla_id), cantidad in cantidades.items():
                     producto = productos.get(producto_id)
-                    if producto is None or producto.unidades_disponibles < cantidad:
+                    if producto is None:
                         faltante = True
                         continue
-                    producto.unidades_disponibles -= cantidad
-                    if producto.unidades_disponibles == 0:
-                        producto.disponible = False
-                if productos:
+                    if talla_id:
+                        talla = tallas.get(talla_id)
+                        if talla is None or talla.unidades_disponibles < cantidad:
+                            faltante = True
+                            continue
+                        talla.unidades_disponibles -= cantidad
+                        productos_a_recalcular.add(producto_id)
+                    else:
+                        if producto.unidades_disponibles < cantidad:
+                            faltante = True
+                            continue
+                        producto.unidades_disponibles -= cantidad
+                        if producto.unidades_disponibles == 0:
+                            producto.disponible = False
+                        productos_sin_talla_tocados.append(producto)
+                if talla_ids:
+                    TallaModel.objects.bulk_update(tallas.values(), ['unidades_disponibles'])
+                if productos_sin_talla_tocados:
                     ProductModel.objects.bulk_update(
-                        productos.values(), ['unidades_disponibles', 'disponible']
+                        productos_sin_talla_tocados, ['unidades_disponibles', 'disponible']
                     )
+                # bulk_update no dispara señal: recalcular el agregado de los
+                # productos con talla a mano (mismo criterio que al facturar).
+                for producto_id in productos_a_recalcular:
+                    productos[producto_id].recalcular_stock()
                 pedido.requiere_revision_stock = faltante
             else:
                 pedido.estado = "fallido"

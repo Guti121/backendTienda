@@ -2,7 +2,8 @@
 
 
 from apps.colletion.api.serializers.serializer import (
-    ProductImageSerializer, _abs_media, _descuento_porcentaje_de, _valor_con_descuento_de,
+    ProductImageSerializer, TallaModelSerializer, _abs_media,
+    _descuento_porcentaje_de, _valor_con_descuento_de,
 )
 from rest_framework import serializers
 
@@ -20,12 +21,13 @@ class CatalogoProductListSerializer(serializers.ModelSerializer):
     )
     descuento_porcentaje = serializers.SerializerMethodField()
     valor_con_descuento = serializers.SerializerMethodField()
+    tallas = TallaModelSerializer(many=True, read_only=True)
 
     class Meta:
         model = ProductModel
         fields = ['id', 'nombre', 'valor', 'image_principal', 'tipo_producto', 'categoria',
                   'numero_producto', 'creado_en', 'modificado_en',
-                  'descuento_porcentaje', 'valor_con_descuento']
+                  'descuento_porcentaje', 'valor_con_descuento', 'tallas']
 
     def get_image_principal(self, obj):
         # Recorre en Python el prefetch 'imagenes' (evita el N+1 de .filter()).
@@ -47,11 +49,12 @@ class CatalogoProductRetrieveSerializer(serializers.ModelSerializer):
     )
     descuento_porcentaje = serializers.SerializerMethodField()
     valor_con_descuento = serializers.SerializerMethodField()
+    tallas = TallaModelSerializer(many=True, read_only=True)
 
     class Meta:
         model = ProductModel
         fields = ['id', 'nombre', 'valor', 'imagenes', 'numero_producto', 'detalles', 'tipo_producto', 'categoria','creado_en','modificado_en',
-                  'descuento_porcentaje', 'valor_con_descuento']
+                  'descuento_porcentaje', 'valor_con_descuento', 'tallas']
 
     def get_descuento_porcentaje(self, obj):
         return _descuento_porcentaje_de(obj)

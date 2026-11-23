@@ -58,6 +58,9 @@ class PedidoDetalleModel(BaseModel):
     producto = models.ForeignKey(
         "colletion.ProductModel", on_delete=models.SET_NULL, null=True, blank=True)
     nombre_producto = models.CharField(max_length=255)
+    talla = models.ForeignKey(
+        "colletion.TallaModel", on_delete=models.SET_NULL, null=True, blank=True)
+    talla_nombre = models.CharField(max_length=20, blank=True, default="")
     cantidad = models.PositiveIntegerField()
     # Precio unitario recalculado en el servidor (ya con descuento aplicado),
     # nunca el que mande el cliente.

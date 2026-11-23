@@ -4,9 +4,10 @@ from ..models import PedidoDetalleModel, PedidoModel
 
 
 class PedidoDetalleCreateSerializer(serializers.Serializer):
-    # Solo id + cantidad: el precio SIEMPRE se recalcula en el servidor desde
+    # Solo ids + cantidad: el precio SIEMPRE se recalcula en el servidor desde
     # el producto real, nunca se confía en lo que mande el cliente.
     producto = serializers.IntegerField()
+    talla = serializers.IntegerField(required=False, allow_null=True)
     cantidad = serializers.IntegerField(min_value=1)
 
 
@@ -26,7 +27,7 @@ class PedidoCreateSerializer(serializers.Serializer):
 class PedidoDetalleSerializer(serializers.ModelSerializer):
     class Meta:
         model = PedidoDetalleModel
-        fields = ['id', 'nombre_producto', 'cantidad', 'valor_und',
+        fields = ['id', 'nombre_producto', 'talla_nombre', 'cantidad', 'valor_und',
                   'descuento_porcentaje', 'subtotal']
 
 

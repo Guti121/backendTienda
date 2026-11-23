@@ -14,7 +14,7 @@ from django.utils import timezone
 
 from apps.base.models import CustomUser, TipoUsuario, UserProfile
 from apps.colletion.models import (
-    Bar_codeModel, Config_ProductModel, ProductModel, TypeProductModel,
+    Bar_codeModel, Config_ProductModel, ProductModel, TallaModel, TypeProductModel,
 )
 from apps.myStore.models import Company
 from apps.pagos.models import PedidoDetalleModel, PedidoModel
@@ -137,7 +137,10 @@ class Command(BaseCommand):
         _profile(beto, TipoUsuario.CREATOR, moda)
         t_ropa = self._tipo(moda, beto, "Ropa")
         self._producto(moda, beto, "Camiseta Basica", t_ropa, "40000", "22000", "2000", 50, True)
-        self._producto(moda, beto, "Jean Slim", t_ropa, "120000", "70000", "6000", 15, True)
+        # Producto con tallas: stock 0 de arranque, se arma de la suma de
+        # las tallas (ver _tallas_si_falta) — ejemplo real de "un jean, varias tallas".
+        jean = self._producto(moda, beto, "Jean Slim", t_ropa, "120000", "70000", "6000", 0, True)
+        self._tallas_si_falta(jean, beto, [("S", 4), ("M", 7), ("L", 4)])
         self._abrir_caja_si_falta(moda, beto)
 
         self.stdout.write(self.style.SUCCESS(
@@ -170,6 +173,20 @@ class Command(BaseCommand):
                 tienda=company, creado_por=user,
             )
         return p
+
+    def _tallas_si_falta(self, producto, user, tallas):
+        """[(talla, stock), ...] — idempotente: si el producto ya tiene
+        alguna talla (de una corrida anterior de seed_demo), no hace nada."""
+        if producto.tallas.exists():
+            return
+        TallaModel.objects.bulk_create([
+            TallaModel(
+                producto=producto, talla=talla, unidades_disponibles=stock,
+                tienda=producto.tienda, creado_por=user,
+            )
+            for talla, stock in tallas
+        ])
+        producto.recalcular_stock()
 
     def _abrir_caja_si_falta(self, company, user):
         if not CajaModel.objects.filter(tienda=company, cerrada_en__isnull=True).exists():

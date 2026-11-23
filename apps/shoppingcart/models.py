@@ -80,6 +80,11 @@ class FacturaDetalle(BaseModel):
     factura = models.ForeignKey("shoppingcart.Factura", related_name='detalles', on_delete=models.CASCADE)
     producto = models.ForeignKey("colletion.ProductModel", on_delete=models.SET_NULL, null=True, blank=True)
     nombre_producto = models.CharField(max_length=255)  # Nuevo campo para almacenar el nombre
+    # Talla vendida (si el producto maneja tallas) — SET_NULL igual que
+    # `producto`, para que la venta sobreviva si la talla se borra después;
+    # `talla_nombre` es el snapshot que mantiene el historial legible.
+    talla = models.ForeignKey("colletion.TallaModel", on_delete=models.SET_NULL, null=True, blank=True)
+    talla_nombre = models.CharField(max_length=20, blank=True, default="")
     cantidad = models.PositiveIntegerField()
     valor_und=models.DecimalField(max_digits=10, decimal_places=0,blank=False)
     # valor_mayor_und y valor_con_CF guardan el TOTAL de la línea (precio * cantidad),
@@ -109,6 +114,8 @@ class FacturaDetalle(BaseModel):
             self.valor_und = self.producto.valor
             self.valor_mayor_und = self.producto.valor_mayor * self.cantidad
             self.valor_con_CF = (self.producto.valor_costos_fijos or 0) * self.cantidad
+        if self._state.adding and self.talla:
+            self.talla_nombre = self.talla.talla
         super().save(*args, **kwargs)
 
     def __str__(self):

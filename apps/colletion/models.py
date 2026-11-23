@@ -5,7 +5,8 @@ from barcode.writer import ImageWriter
 from django.core.files.base import ContentFile
 from django.core.validators import MinValueValidator, MaxValueValidator
 from django.db import models,transaction
-from django.db.models import Prefetch
+from django.db.models import Prefetch, Sum
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from io import BytesIO
 from django.core.files import File
@@ -180,8 +181,43 @@ class ProductModel(BaseModel):
         )
 
 
+    def recalcular_stock(self):
+        """Recalcula `unidades_disponibles`/`disponible` como la suma de las
+        tallas de este producto. Se llama SOLO cuando el producto tiene (o
+        tuvo) alguna `TallaModel` — ver señal en `signals.py` y los puntos de
+        venta que descuentan stock por talla (`bulk_update` no dispara
+        señales, así que ahí se llama explícito). Productos sin tallas nunca
+        pasan por acá: su stock se sigue manejando directo, como siempre.
+        """
+        total = self.tallas.aggregate(t=Coalesce(Sum('unidades_disponibles'), 0))['t']
+        self.unidades_disponibles = total
+        self.disponible = total > 0
+        self.save(update_fields=['unidades_disponibles', 'disponible'])
+
     def __str__(self):
         return f'{self.id} , {self.nombre}, {self.unidades_disponibles}'
+
+
+class TallaModel(BaseModel):
+    """Variante de talla de un producto, con su propio stock. Opcional: un
+    producto sin ninguna fila acá se vende tal cual (stock directo en
+    `ProductModel.unidades_disponibles`, sin cambios de comportamiento). Un
+    producto CON tallas pasa a tener `unidades_disponibles`/`disponible`
+    como un caché derivado (ver `ProductModel.recalcular_stock`) — no se
+    edita directo, se ajusta por talla."""
+    producto = models.ForeignKey(
+        "colletion.ProductModel", related_name="tallas", on_delete=models.CASCADE)
+    talla = models.CharField(max_length=20)
+    unidades_disponibles = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['producto', 'talla'], name='una_talla_por_producto'),
+        ]
+        indexes = [models.Index(fields=['tienda', 'producto'])]
+
+    def __str__(self):
+        return f"{self.producto.nombre} - {self.talla} ({self.unidades_disponibles})"
 
 
 class DescuentoProducto(BaseModel):
