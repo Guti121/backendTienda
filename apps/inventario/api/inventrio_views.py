@@ -10,7 +10,7 @@ de las tz tables).
 import calendar
 from datetime import date
 
-from django.db.models import Count, DecimalField, ExpressionWrapper, F, Sum
+from django.db.models import Count, DecimalField, ExpressionWrapper, F, Q, Sum
 from rest_framework import status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated
@@ -53,6 +53,46 @@ def _ventana(company, inicio, fin):
     res = {k: (agg[k] or 0) for k in _AGG}
     res["total_subtotal"] = total or 0
     return res
+
+
+def _ganancia_por_consignacion(company, inicio, fin):
+    """Desglosa la ganancia del período entre productos propios y de
+    consignación (mercancía de un tercero, ver ProductModel.es_consignacion).
+
+    A diferencia de `_ventana()`, acá SÍ se suma `FacturaDetalle.subtotal`
+    directo (no `Factura.total`): el % de descuento general de una factura no
+    se puede repartir de forma exacta entre sus líneas cuando mezcla ambos
+    tipos de producto, así que esto es una aproximación informativa para ver
+    de dónde sale la ganancia — no debe usarse para cuadrar caja (para eso
+    está el resumen de `_ventana()`, que sí es exacto).
+    """
+    base = FacturaDetalle.objects.filter(
+        tienda=company, creado_en__gte=inicio, creado_en__lt=fin
+    )
+    filtros = {
+        "propio": Q(producto__es_consignacion=False) | Q(producto__isnull=True),
+        "consignacion": Q(producto__es_consignacion=True),
+    }
+    out = {}
+    for key, cond in filtros.items():
+        agg = base.filter(cond).aggregate(
+            productos_vendidos=Sum("cantidad"),
+            valor_al_por_mayor=Sum("valor_mayor_und"),
+            costos_fijos_cubiertos=Sum("valor_con_CF"),
+            total_ventas=Sum("subtotal"),
+        )
+        productos_vendidos = agg["productos_vendidos"] or 0
+        valor_al_por_mayor = agg["valor_al_por_mayor"] or 0
+        costos_fijos_cubiertos = agg["costos_fijos_cubiertos"] or 0
+        total_ventas = agg["total_ventas"] or 0
+        out[key] = {
+            "productos_vendidos": productos_vendidos,
+            "valor_al_por_mayor": valor_al_por_mayor,
+            "costos_fijos_cubiertos": costos_fijos_cubiertos,
+            "total_ventas": total_ventas,
+            "ganancia": total_ventas - valor_al_por_mayor - costos_fijos_cubiertos,
+        }
+    return out
 
 
 def _mes_anio(request):
@@ -178,6 +218,10 @@ class ResumenVentasMensualView(APIView):
             company.id, f"summary:{year}-{month:02d}",
             lambda: _ventana(company, *month_bounds(year, month)),
         )
+        ganancia_desglosada = cached_report(
+            company.id, f"ganancia_consignacion:{year}-{month:02d}",
+            lambda: _ganancia_por_consignacion(company, *month_bounds(year, month)),
+        )
         return Response({
             "mes": month,
             "año": year,
@@ -188,6 +232,7 @@ class ResumenVentasMensualView(APIView):
                 "valor_al_por_mayor": v["total_valor_mayor_und"],
                 "total_ventas": v["total_subtotal"],
             },
+            "ganancia_por_consignacion": ganancia_desglosada,
         }, status=status.HTTP_200_OK)
 
 

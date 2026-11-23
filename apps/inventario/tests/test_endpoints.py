@@ -149,6 +149,28 @@ class InventarioResumenYMensualTest(TestCase):
         self.assertEqual(self.client.get("/inventario/resumen/?year=1990").status_code, 400)
         self.assertEqual(self.client.get("/inventario/resumen/").status_code, 200)
 
+    def test_ganancia_por_consignacion_separa_lo_propio_de_lo_ajeno(self):
+        # Propio: valor 1000, costo 600 -> ganancia 400 (x2 unidades = 800).
+        make_venta(self.company, self.creador, self.prod, 2)
+        # Consignación: valor 900, costo 500 -> ganancia 400.
+        ajeno = make_product(
+            self.company, self.creador, nombre="De Un Tercero",
+            valor="900", valor_mayor="500", es_consignacion=True,
+        )
+        make_venta(self.company, self.creador, ajeno, 1)
+
+        hoy = date.today()
+        r = self.client.get(f"/inventario/resumen/?month={hoy.month}&year={hoy.year}")
+        self.assertEqual(r.status_code, 200, r.data)
+        desglose = r.data["ganancia_por_consignacion"]
+
+        self.assertEqual(desglose["propio"]["productos_vendidos"], 2)
+        self.assertEqual(Decimal(str(desglose["propio"]["ganancia"])), Decimal("800"))
+
+        self.assertEqual(desglose["consignacion"]["productos_vendidos"], 1)
+        self.assertEqual(Decimal(str(desglose["consignacion"]["total_ventas"])), Decimal("900"))
+        self.assertEqual(Decimal(str(desglose["consignacion"]["ganancia"])), Decimal("400"))
+
     def test_mensual_lista_meses_con_ventas(self):
         make_venta(self.company, self.creador, self.prod, 2)
         r = self.client.get("/inventario/mensual/")
