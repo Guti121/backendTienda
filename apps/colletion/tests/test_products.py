@@ -43,11 +43,17 @@ class ProductCreateValidationTest(TestCase):
         self.assertEqual(r.status_code, 400)
         self.assertIn("unidades_disponibles", r.data)
 
-    def test_nombre_duplicado_case_insensitive(self):
-        self.assertEqual(self._post(nombre="Repetido").status_code, 201)
-        r = self._post(nombre="repetido")
-        self.assertEqual(r.status_code, 400)
-        self.assertIn("nombre", r.data)
+    def test_nombre_duplicado_permitido(self):
+        # Dos productos con el mismo nombre (variando may/min) son items de
+        # inventario distintos (ej. misma prenda en otro color/talla) — ya no
+        # se bloquea, quedan como registros separados.
+        r1 = self._post(nombre="Repetido")
+        self.assertEqual(r1.status_code, 201, r1.data)
+        r2 = self._post(nombre="repetido")
+        self.assertEqual(r2.status_code, 201, r2.data)
+        self.assertEqual(
+            ProductModel.objects.filter(nombre__iexact="repetido").count(), 2
+        )
 
     def test_cliente_no_puede_fijar_numero_producto_ni_disponible(self):
         r = self._post(nombre="Sin Trampa", numero_producto="00000", disponible=False)

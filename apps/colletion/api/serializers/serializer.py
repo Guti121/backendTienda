@@ -94,17 +94,6 @@ class ProductModelSerializer(serializers.ModelSerializer):
                 {"unidades_disponibles": "Las unidades disponibles deben ser mayores a 0."}
             )
 
-        # No duplicar el nombre dentro de la misma tienda.
-        request = self.context.get('request')
-        if request is not None:
-            company = company_owner(request.user)
-            if company and ProductModel.objects.filter(
-                tienda=company, nombre__iexact=data['nombre']
-            ).exists():
-                raise serializers.ValidationError(
-                    {"nombre": "Este producto ya existe en la base de datos."}
-                )
-
         return data
 
     def create(self, validated_data):
