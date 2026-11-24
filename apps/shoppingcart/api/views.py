@@ -7,10 +7,12 @@ from rest_framework.generics import CreateAPIView, DestroyAPIView,ListAPIView,Re
 from rest_framework import serializers  
 from Tienda_Virtual.globalFunctions import company_owner
 from Tienda_Virtual.dateutils import day_bounds, month_bounds
-from apps.shoppingcart.models import CajaModel, Factura, FacturaDetalle
+from apps.shoppingcart.models import CajaModel, Devolucion, DevolucionDetalle, Factura, FacturaDetalle, MovimientoCajaModel
+from apps.base.api.fields import redondear_pesos
 from apps.base.api.user.viewsPermissions import IsAdminOrCreator, IsWorkerOrCreator, isCreator
 from apps.colletion.models import ProductModel, TallaModel
 from .serializers.serializers import FacturaListSerializer, FacturaSerializer,FacturaCreateSerializer
+from .serializers.serializers_devolucion import DevolucionCreateSerializer, DevolucionSerializer
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework.permissions import IsAuthenticated
 from django.core.exceptions import PermissionDenied
@@ -279,7 +281,10 @@ class FacturasDetailView(RetrieveAPIView):
         return (Factura.objects
                 .filter(tienda=company)
                 .select_related('creado_por', 'tienda')
-                .prefetch_related('detalles__producto'))
+                .prefetch_related(
+                    'detalles__producto', 'detalles__devoluciones',
+                    'devoluciones__detalles__factura_detalle',
+                ))
 
     def get(self, request, *args, **kwargs):
              return super().get(request, *args, **kwargs)
@@ -349,8 +354,167 @@ class FacturaDestroyView(DestroyAPIView):
             instance.delete()
 
     def delete(self, request, *args, **kwargs):
-    
+
         instance = self.get_object()  # Obtiene la factura a eliminar
+        if instance.devoluciones.exists():
+            return Response(
+                {"error": "Esta factura tiene devoluciones registradas; no se puede eliminar completa."},
+                status=status.HTTP_409_CONFLICT,
+            )
         self.perform_destroy(instance)  # Llama a perform_destroy
         return Response({"message": "Factura eliminada con éxito."},status=status.HTTP_204_NO_CONTENT)
+
+
+class DevolucionCreateView(CreateAPIView):
+    """Reembolso parcial o total de una o más líneas de una factura. A
+    diferencia de FacturaDestroyView (borrado total), esto NO toca la
+    factura original — queda intacta para los reportes históricos; la
+    devolución se registra con su propia fecha."""
+    serializer_class = DevolucionCreateSerializer
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated, IsWorkerOrCreator]
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        try:
+            serializer.is_valid(raise_exception=True)
+            devolucion = self.perform_create(serializer)
+            return Response(
+                DevolucionSerializer(devolucion).data, status=status.HTTP_201_CREATED,
+            )
+        except serializers.ValidationError as e:
+            return Response({"error": e.detail}, status=status.HTTP_400_BAD_REQUEST)
+        except Factura.DoesNotExist:
+            return Response({"error": "Factura no encontrada."}, status=status.HTTP_404_NOT_FOUND)
+        except Exception:
+            logger.exception("Error inesperado creando devolución")
+            return Response(
+                {"error": "Ocurrió un error inesperado al crear la devolución."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+    def perform_create(self, serializer):
+        company = company_owner(self.request.user)
+        data = serializer.validated_data
+
+        factura = Factura.objects.filter(pk=data['factura'], tienda=company).first()
+        if factura is None:
+            raise Factura.DoesNotExist()
+
+        # Dos líneas del mismo detalle en el mismo pedido se suman (igual
+        # criterio que agrupar el carrito al facturar).
+        cantidades_por_detalle = defaultdict(int)
+        for linea in data['detalles']:
+            cantidades_por_detalle[linea['factura_detalle'].id] += linea['cantidad']
+
+        with transaction.atomic():
+            # select_for_update bloquea las líneas de la factura para que dos
+            # devoluciones concurrentes de la misma línea no se pisen al
+            # validar "cuánto queda por devolver".
+            detalles_factura = {
+                fd.id: fd
+                for fd in FacturaDetalle.objects
+                    .select_for_update()
+                    .select_related('producto', 'talla')
+                    .filter(id__in=cantidades_por_detalle.keys(), factura=factura, tienda=company)
+            }
+            if len(detalles_factura) != len(cantidades_por_detalle):
+                raise serializers.ValidationError(
+                    {"error": "Alguna línea no pertenece a esta factura."}
+                )
+
+            a_reponer_producto = defaultdict(int)
+            a_reponer_talla = defaultdict(int)
+            lineas_a_crear = []  # (factura_detalle, cantidad, subtotal)
+            total = Decimal('0')
+
+            for detalle_id, cantidad in cantidades_por_detalle.items():
+                fd = detalles_factura[detalle_id]
+                ya_devuelto = fd.devoluciones.aggregate(
+                    t=Coalesce(Sum('cantidad'), 0)
+                )['t']
+                if cantidad + ya_devuelto > fd.cantidad:
+                    raise serializers.ValidationError({
+                        "error": f"No podés devolver más de lo vendido en ‘{fd.nombre_producto}’.",
+                        "producto_nombre": fd.nombre_producto,
+                        "disponible_para_devolver": fd.cantidad - ya_devuelto,
+                    })
+
+                subtotal_linea = redondear_pesos(fd.subtotal * cantidad / fd.cantidad)
+                total += subtotal_linea
+                lineas_a_crear.append((fd, cantidad, subtotal_linea))
+
+                # La consignación nunca se descontó al vender (ver
+                # FacturasCreateView): tampoco hay nada que reponerle acá.
+                if fd.producto_id and fd.producto.es_consignacion:
+                    continue
+                if fd.talla_id is not None:
+                    a_reponer_talla[fd.talla_id] += cantidad
+                elif fd.producto_id is not None:
+                    a_reponer_producto[fd.producto_id] += cantidad
+
+            movimiento = None
+            if data['reembolsar_efectivo']:
+                caja = CajaModel.objects.filter(
+                    tienda=company, cerrada_en__isnull=True
+                ).first()
+                if not caja:
+                    raise serializers.ValidationError({
+                        "error": "No hay una caja abierta para registrar el reembolso.",
+                    })
+                movimiento = MovimientoCajaModel.objects.create(
+                    caja=caja, tipo='retiro', monto=total,
+                    motivo=f"Devolución factura #{factura.id}",
+                    tienda=company, creado_por=self.request.user,
+                )
+
+            devolucion = Devolucion.objects.create(
+                factura=factura, motivo=data['motivo'], total=total,
+                movimiento_caja=movimiento,
+                tienda=company, creado_por=self.request.user,
+            )
+            for fd, cantidad, subtotal_linea in lineas_a_crear:
+                DevolucionDetalle.objects.create(
+                    devolucion=devolucion, factura_detalle=fd, cantidad=cantidad,
+                    subtotal=subtotal_linea, tienda=company, creado_por=self.request.user,
+                )
+
+            # Reponer stock — mismo patrón que FacturaDestroyView.perform_destroy,
+            # bulk_update no dispara señales así que se recalcula a mano.
+            if a_reponer_producto:
+                productos = list(
+                    ProductModel.objects
+                    .select_for_update()
+                    .filter(id__in=a_reponer_producto.keys(), tienda=company, es_consignacion=False)
+                )
+                for p in productos:
+                    p.unidades_disponibles += a_reponer_producto[p.id]
+                    if p.unidades_disponibles > 0:
+                        p.disponible = True
+                ProductModel.objects.bulk_update(
+                    productos, ['unidades_disponibles', 'disponible']
+                )
+
+            if a_reponer_talla:
+                tallas = list(
+                    TallaModel.objects
+                    .select_for_update()
+                    .filter(id__in=a_reponer_talla.keys(), tienda=company)
+                )
+                for t in tallas:
+                    t.unidades_disponibles += a_reponer_talla[t.id]
+                TallaModel.objects.bulk_update(tallas, ['unidades_disponibles'])
+                productos_afectados = {t.producto_id for t in tallas}
+                for p in ProductModel.objects.filter(id__in=productos_afectados):
+                    p.recalcular_stock()
+
+            logger.info(
+                "Devolución %s de factura %s por %s (tienda %s); stock repuesto en "
+                "%d producto(s) y %d talla(s)",
+                devolucion.id, factura.id,
+                getattr(self.request.user, 'email', self.request.user),
+                company.id, len(a_reponer_producto), len(a_reponer_talla),
+            )
+
+        return devolucion
 

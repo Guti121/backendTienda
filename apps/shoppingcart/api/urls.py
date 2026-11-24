@@ -1,6 +1,6 @@
 # urls.py
 from django.urls import path
-from .views import FacturasCreateView,FacturasListView,FacturasDetailView,FacturaDestroyView
+from .views import FacturasCreateView,FacturasListView,FacturasDetailView,FacturaDestroyView,DevolucionCreateView
 from .views_caja import (
     CajaAbrirView, CajaActualView, CajaResumenView, CajaCerrarView,
     MovimientoCajaCreateView, CajaHistorialListView,
@@ -12,6 +12,7 @@ urlpatterns = [
     path('<int:pk>/', FacturasDetailView.as_view(), name='factura-detail'),
     path('create/', FacturasCreateView.as_view(), name='factura-create'),
     path('destroy/<int:pk>/',FacturaDestroyView.as_view(),name='destroy Factura'),
+    path('devolucion/create/', DevolucionCreateView.as_view(), name='devolucion-create'),
 
 
     #codigo de barras

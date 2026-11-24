@@ -120,3 +120,46 @@ class FacturaDetalle(BaseModel):
 
     def __str__(self):
         return f'{self.id}, {self.cantidad}x {self.nombre_producto}'
+
+
+class Devolucion(BaseModel):
+    """Reembolso parcial o total de una factura. A diferencia de borrar la
+    factura (FacturaDestroyView, que repone TODO y borra el registro de la
+    venta), esto NO toca la factura original — queda con su fecha y montos
+    intactos para los reportes históricos. La devolución se registra en SU
+    PROPIA fecha (creado_en de BaseModel)."""
+    factura = models.ForeignKey("shoppingcart.Factura", related_name="devoluciones", on_delete=models.PROTECT)
+    motivo = models.CharField(max_length=255, blank=True, default="")
+    # Si esta devolución fue parte de un cambio (no un simple reembolso), la
+    # factura nueva que se generó como reemplazo. Puramente informativo/de
+    # reporte — no hay lógica automática que la setee todavía.
+    cambiada_por_factura = models.ForeignKey(
+        "shoppingcart.Factura", related_name="devolucion_origen",
+        null=True, blank=True, on_delete=models.SET_NULL,
+    )
+    total = models.DecimalField(max_digits=10, decimal_places=0)
+    movimiento_caja = models.OneToOneField(
+        "shoppingcart.MovimientoCajaModel", null=True, blank=True,
+        related_name="devolucion", on_delete=models.SET_NULL,
+    )
+
+    def __str__(self):
+        return f"Devolución {self.id} de factura {self.factura_id}"
+
+
+class DevolucionDetalle(BaseModel):
+    devolucion = models.ForeignKey("shoppingcart.Devolucion", related_name="detalles", on_delete=models.CASCADE)
+    factura_detalle = models.ForeignKey(
+        "shoppingcart.FacturaDetalle", related_name="devoluciones", on_delete=models.PROTECT,
+    )
+    cantidad = models.PositiveIntegerField()
+    # Proporcional al subtotal de la línea original (ver DevolucionCreateView).
+    subtotal = models.DecimalField(max_digits=10, decimal_places=0)
+
+    class Meta:
+        # Mismo criterio que FacturaDetalle: los reportes agregan por
+        # (tienda, rango de creado_en).
+        indexes = [models.Index(fields=['tienda', 'creado_en'], name='dd_tienda_creado_idx')]
+
+    def __str__(self):
+        return f"{self.id}, {self.cantidad}x devuelto de detalle {self.factura_detalle_id}"

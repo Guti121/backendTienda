@@ -7,6 +7,8 @@ from apps.colletion.api.serializers.serializer import TallaModelSerializer
 from django.utils import timezone
 from babel.numbers import format_currency
 
+from .serializers_devolucion import DevolucionSerializer
+
 
 class ProductoSerializer(serializers.ModelSerializer):
     valor_cop=serializers.SerializerMethodField()
@@ -36,16 +38,22 @@ class FacturaListSerializer(serializers.ModelSerializer):
 class FacturaDetalleSerializer(serializers.ModelSerializer):
     producto = ProductoSerializer()
     subtotal_cop  = serializers.SerializerMethodField()
+    devuelta_cantidad = serializers.SerializerMethodField()
 
 
     class Meta:
         model = FacturaDetalle
-        fields = ['id', 'nombre_producto','producto', 'talla_nombre', 'cantidad','valor_und' ,'subtotal_cop','descuento_porcentaje']
+        fields = ['id', 'nombre_producto','producto', 'talla_nombre', 'cantidad','valor_und' ,'subtotal_cop','descuento_porcentaje', 'devuelta_cantidad']
 
 
     def get_subtotal_cop (self, obj):
         # Formatea el valor de `total` como COP usando format_currency
         return format_currency(obj.subtotal, 'COP', locale='es_CO')
+
+    def get_devuelta_cantidad(self, obj):
+        # Cuánto de esta línea ya se devolvió — el front lo usa para topear
+        # el stepper de "cantidad a devolver" (cantidad - devuelta_cantidad).
+        return sum(d.cantidad for d in obj.devoluciones.all())
 
 
 
@@ -57,11 +65,12 @@ class FacturaSerializer(serializers.ModelSerializer):
     creado_por_full_name = serializers.SerializerMethodField()
     tienda_nombre = serializers.CharField(source='tienda.name', read_only=True)
     tienda_nit = serializers.CharField(source='tienda.nit', read_only=True)
+    devoluciones = DevolucionSerializer(many=True, read_only=True)
 
 
     class Meta:
         model = Factura
-        fields = ['id', 'fecha','tienda_nombre','tienda_nit','creado_por_full_name', 'subtotal_cop', 'total_cop', 'descuento_porcentaje', 'metodo_pago', 'detalles']
+        fields = ['id', 'fecha','tienda_nombre','tienda_nit','creado_por_full_name', 'subtotal_cop', 'total_cop', 'descuento_porcentaje', 'metodo_pago', 'detalles', 'devoluciones']
 
 
     def get_subtotal_cop(self, obj):

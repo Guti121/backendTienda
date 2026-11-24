@@ -35,6 +35,27 @@ def make_venta(company, creador, producto, cantidad, cuando=None, descuento=0):
     return factura
 
 
+def make_devolucion(company, creador, factura_detalle, cantidad, cuando=None):
+    """Devolución directa de una línea, por ORM (sin pasar por el endpoint,
+    que exigiría una caja/permiso real). `cuando` fuerza creado_en de la
+    devolución Y su detalle, para simular que se hizo en una fecha distinta
+    a la de la venta original."""
+    from apps.shoppingcart.models import Devolucion, DevolucionDetalle
+    subtotal = Decimal(factura_detalle.subtotal) * cantidad / factura_detalle.cantidad
+    dev = Devolucion.objects.create(
+        factura=factura_detalle.factura, total=subtotal,
+        tienda=company, creado_por=creador,
+    )
+    det = DevolucionDetalle.objects.create(
+        devolucion=dev, factura_detalle=factura_detalle, cantidad=cantidad,
+        subtotal=subtotal, tienda=company, creado_por=creador,
+    )
+    if cuando is not None:
+        Devolucion.objects.filter(pk=dev.pk).update(creado_en=cuando)
+        DevolucionDetalle.objects.filter(pk=det.pk).update(creado_en=cuando)
+    return dev
+
+
 class InventarioDiarioTest(TestCase):
     def setUp(self):
         cache.clear()
@@ -170,6 +191,37 @@ class InventarioResumenYMensualTest(TestCase):
         self.assertEqual(desglose["consignacion"]["productos_vendidos"], 1)
         self.assertEqual(Decimal(str(desglose["consignacion"]["total_ventas"])), Decimal("900"))
         self.assertEqual(Decimal(str(desglose["consignacion"]["ganancia"])), Decimal("400"))
+
+    def test_devolucion_aparece_en_su_propia_fecha_no_la_de_la_venta(self):
+        factura = make_venta(self.company, self.creador, self.prod, 3)
+        detalle = FacturaDetalle.objects.get(factura=factura)
+
+        hoy = date.today()
+        anterior_y, anterior_m = (
+            (hoy.year - 1, 12) if hoy.month == 1 else (hoy.year, hoy.month - 1)
+        )
+        cuando = timezone.make_aware(datetime(anterior_y, anterior_m, 15))
+        make_devolucion(self.company, self.creador, detalle, 1, cuando=cuando)
+
+        # El mes de la VENTA no cambia: sigue con las 3 unidades vendidas.
+        r_venta = self.client.get(
+            f"/inventario/resumen/?month={hoy.month}&year={hoy.year}"
+        )
+        res_venta = r_venta.data["resumen"]
+        self.assertEqual(res_venta["productos_vendidos"], 3)
+        self.assertEqual(Decimal(str(res_venta["total_ventas"])), Decimal("3000"))
+        self.assertEqual(res_venta["total_devoluciones"], 0)
+        self.assertEqual(Decimal(str(res_venta["total_ventas_netas"])), Decimal("3000"))
+
+        # El mes de la DEVOLUCIÓN sí la refleja, y no tiene ventas propias.
+        r_dev = self.client.get(
+            f"/inventario/resumen/?month={anterior_m}&year={anterior_y}"
+        )
+        res_dev = r_dev.data["resumen"]
+        self.assertEqual(res_dev["productos_vendidos"], 0)
+        self.assertEqual(res_dev["productos_devueltos"], 1)
+        self.assertEqual(Decimal(str(res_dev["total_devoluciones"])), Decimal("1000"))
+        self.assertEqual(Decimal(str(res_dev["total_ventas_netas"])), Decimal("-1000"))
 
     def test_mensual_lista_meses_con_ventas(self):
         make_venta(self.company, self.creador, self.prod, 2)

@@ -22,7 +22,7 @@ from Tienda_Virtual.dateutils import day_bounds, month_bounds
 from Tienda_Virtual.globalFunctions import company_owner
 from apps.base.api.user.viewsPermissions import isCreator
 from apps.colletion.models import ProductModel
-from apps.shoppingcart.models import Factura, FacturaDetalle
+from apps.shoppingcart.models import Devolucion, DevolucionDetalle, Factura, FacturaDetalle
 
 from .cache import cached_report
 
@@ -95,6 +95,27 @@ def _ganancia_por_consignacion(company, inicio, fin):
     return out
 
 
+def _devoluciones_ventana(company, inicio, fin):
+    """Devoluciones de una tienda en [inicio, fin) — por SU PROPIA fecha
+    (cuándo se hizo la devolución), no la de la factura original. Así el
+    reporte de un período ya cerrado no cambia retroactivamente si se
+    devuelve algo después. Mismo criterio que `_ventana()`: el total sale
+    de `Devolucion.total` directo (no de sumar `detalles`, que infla con el
+    join si una devolución tiene más de una línea); las unidades se agregan
+    aparte desde `DevolucionDetalle`.
+    """
+    total = Devolucion.objects.filter(
+        tienda=company, creado_en__gte=inicio, creado_en__lt=fin
+    ).aggregate(t=Sum("total"))["t"]
+    productos = DevolucionDetalle.objects.filter(
+        tienda=company, creado_en__gte=inicio, creado_en__lt=fin
+    ).aggregate(c=Sum("cantidad"))["c"]
+    return {
+        "total_devoluciones": total or 0,
+        "productos_devueltos": productos or 0,
+    }
+
+
 def _mes_anio(request):
     """(month, year, error_response). Valores por defecto: mes/año actual."""
     hoy = date.today()
@@ -142,13 +163,16 @@ class InventarioView(APIView):
             for d in range(ndias, 0, -1):  # más reciente primero
                 dia = date(year, month, d)
                 v = _ventana(company, *day_bounds(dia))
-                if not v["facturas_total"]:
+                dv = _devoluciones_ventana(company, *day_bounds(dia))
+                if not v["facturas_total"] and not dv["total_devoluciones"]:
                     continue
                 filas.append({
                     "fecha": dia.isoformat(),
                     "facturas_total": v["facturas_total"],
                     "productos_vendidos": v["productos_vendidos"],
                     "total_subtotal": v["total_subtotal"],
+                    "total_devoluciones": dv["total_devoluciones"],
+                    "productos_devueltos": dv["productos_devueltos"],
                 })
             return filas
 
@@ -166,7 +190,8 @@ class InventarioMesView(APIView):
 
         def fila_mes(y, m):
             v = _ventana(company, *month_bounds(y, m))
-            if not v["facturas_total"]:
+            dv = _devoluciones_ventana(company, *month_bounds(y, m))
+            if not v["facturas_total"] and not dv["total_devoluciones"]:
                 return None
             return {
                 "fecha": date(y, m, 1).isoformat(),
@@ -175,6 +200,8 @@ class InventarioMesView(APIView):
                 "total_valor_mayor_und": v["total_valor_mayor_und"],
                 "total_valor_con_CF": v["total_valor_con_CF"],
                 "total_subtotal": v["total_subtotal"],
+                "total_devoluciones": dv["total_devoluciones"],
+                "productos_devueltos": dv["productos_devueltos"],
             }
 
         if request.query_params.get("month") and request.query_params.get("year"):
@@ -222,6 +249,11 @@ class ResumenVentasMensualView(APIView):
             company.id, f"ganancia_consignacion:{year}-{month:02d}",
             lambda: _ganancia_por_consignacion(company, *month_bounds(year, month)),
         )
+        dv = cached_report(
+            company.id, f"devoluciones:{year}-{month:02d}",
+            lambda: _devoluciones_ventana(company, *month_bounds(year, month)),
+        )
+        total_ventas = v["total_subtotal"]
         return Response({
             "mes": month,
             "año": year,
@@ -230,7 +262,10 @@ class ResumenVentasMensualView(APIView):
                 "productos_vendidos": v["productos_vendidos"],
                 "costos_fijos_cubiertos": v["total_valor_con_CF"],
                 "valor_al_por_mayor": v["total_valor_mayor_und"],
-                "total_ventas": v["total_subtotal"],
+                "total_ventas": total_ventas,
+                "total_devoluciones": dv["total_devoluciones"],
+                "productos_devueltos": dv["productos_devueltos"],
+                "total_ventas_netas": total_ventas - dv["total_devoluciones"],
             },
             "ganancia_por_consignacion": ganancia_desglosada,
         }, status=status.HTTP_200_OK)
