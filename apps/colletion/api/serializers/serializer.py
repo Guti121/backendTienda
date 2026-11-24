@@ -196,12 +196,13 @@ class ProductModelListFilterSerializer(serializers.ModelSerializer):
     descuento_porcentaje = serializers.SerializerMethodField()
     valor_con_descuento = serializers.SerializerMethodField()
     codigo_barras = serializers.SerializerMethodField()
+    codigo_barras_imagen = serializers.SerializerMethodField()
     categoria = serializers.SerializerMethodField()
     tallas = TallaModelSerializer(many=True, read_only=True)
 
     class Meta:
         model = ProductModel
-        fields = ['id','imagen_principal','nombre','tipo_producto','categoria','detalles','valor','unidades_disponibles','numero_producto','descuento_porcentaje','valor_con_descuento','codigo_barras','publicar','tallas','es_consignacion']
+        fields = ['id','imagen_principal','nombre','tipo_producto','categoria','detalles','valor','unidades_disponibles','numero_producto','descuento_porcentaje','valor_con_descuento','codigo_barras','codigo_barras_imagen','publicar','tallas','es_consignacion']
 
     def to_representation(self, instance):
         representation = super().to_representation(instance)
@@ -231,6 +232,16 @@ class ProductModelListFilterSerializer(serializers.ModelSerializer):
             return obj.producto.code
         except Bar_codeModel.DoesNotExist:
             return None
+
+    def get_codigo_barras_imagen(self, obj):
+        # PNG ya generado por python-barcode (mismo que se ve en el detalle
+        # del producto) — se reusa tal cual al imprimir etiquetas, en vez de
+        # redibujar las barras en el cliente.
+        try:
+            barcode = obj.producto.barcode
+        except Bar_codeModel.DoesNotExist:
+            return None
+        return _abs_media(self, barcode.url) if barcode else None
 
     def get_categoria(self, obj):
         return _categoria_nombre_de(obj.tipo_producto)
