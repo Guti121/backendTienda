@@ -316,6 +316,19 @@ def es_pago_aprobado(payment_data: dict) -> bool:
     return payment_data.get("status") == "approved"
 
 
+# Estados finales de Mercado Pago: una vez acá, no cambian más. Todo lo demás
+# ('pending', 'in_process', 'authorized', 'in_mediation', etc. — por ejemplo
+# `status_detail: deferred_retry`, que puede tardar horas en resolverse) es
+# provisorio: no hay que marcar el pedido como fallido todavía, porque puede
+# terminar aprobado o rechazado más tarde y esa confirmación posterior tiene
+# que poder seguir actualizándolo.
+_ESTADOS_RECHAZADOS = {"rejected", "cancelled"}
+
+
+def es_pago_rechazado(payment_data: dict) -> bool:
+    return payment_data.get("status") in _ESTADOS_RECHAZADOS
+
+
 # ---- Firma del webhook (x-signature / x-request-id) ----
 #
 # Algoritmo confirmado leyendo el código fuente real del validador oficial

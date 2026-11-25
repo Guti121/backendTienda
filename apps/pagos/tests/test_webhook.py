@@ -55,6 +55,32 @@ class PedidoWebhookTest(TestCase):
         self.assertEqual(self.pedido.estado, "fallido")
         self.assertEqual(self.producto.unidades_disponibles, 5)
 
+    def test_webhook_en_proceso_no_es_definitivo_sigue_pendiente(self):
+        # Mercado Pago puede demorar la decisión (p. ej. status_detail
+        # "deferred_retry") — no es un rechazo, no hay que marcarlo fallido
+        # todavía: un webhook posterior tiene que poder confirmarlo o
+        # rechazarlo de verdad.
+        r, _ = self._notificar(estado_pago="in_process")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.pedido.refresh_from_db()
+        self.producto.refresh_from_db()
+        self.assertEqual(self.pedido.estado, "pendiente")
+        self.assertEqual(self.pedido.mercadopago_payment_id, "mp-123")
+        self.assertEqual(self.producto.unidades_disponibles, 5)
+
+    def test_webhook_en_proceso_luego_aprobado_se_confirma_bien(self):
+        r1, _ = self._notificar(estado_pago="in_process", payment_id="mp-1")
+        self.assertEqual(r1.status_code, 200, r1.data)
+        self.pedido.refresh_from_db()
+        self.assertEqual(self.pedido.estado, "pendiente")
+
+        r2, _ = self._notificar(estado_pago="approved", payment_id="mp-1")
+        self.assertEqual(r2.status_code, 200, r2.data)
+        self.pedido.refresh_from_db()
+        self.producto.refresh_from_db()
+        self.assertEqual(self.pedido.estado, "pagado")
+        self.assertEqual(self.producto.unidades_disponibles, 3)
+
     def test_pago_no_confirmable_400_no_muta_nada(self):
         # consultar_pago devuelve None: HTTP falló o el payment_id no
         # pertenece a la cuenta de esta tienda.

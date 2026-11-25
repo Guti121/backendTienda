@@ -279,6 +279,17 @@ class PedidoWebhookView(APIView):
             pedido.mercadopago_payment_id = str(payment_id)
             pedido.mercadopago_respuesta_raw = pago
 
+            if not mercadopago.es_pago_aprobado(pago) and not mercadopago.es_pago_rechazado(pago):
+                # Todavía no es un estado final (pending/in_process/authorized/
+                # in_mediation, p. ej. "deferred_retry" de Mercado Pago, que
+                # puede tardar horas) — no se marca fallido: se guarda la
+                # respuesta para referencia y se espera un webhook posterior
+                # con el estado definitivo. Si mientras tanto pasan los 30
+                # minutos, expirar_pendientes lo cancela igual, y esa
+                # confirmación posterior lo revive (ver arriba).
+                pedido.save(update_fields=['mercadopago_payment_id', 'mercadopago_respuesta_raw'])
+                return Response({"ok": True}, status=status.HTTP_200_OK)
+
             if mercadopago.es_pago_aprobado(pago):
                 pedido.estado = "pagado"
                 pedido.pagado_en = timezone.now()
