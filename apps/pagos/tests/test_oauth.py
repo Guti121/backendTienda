@@ -68,8 +68,8 @@ class OAuthCallbackTest(TestCase):
         state = self._iniciar()
         with patch("apps.pagos.api.views.mercadopago.intercambiar_code", return_value=_TOKEN_RESPONSE):
             r = self.client.get(f"/pagos/mercadopago/oauth/callback/?state={state}&code=abc123")
-        self.assertEqual(r.status_code, 302)
-        self.assertEqual(r['Location'], "mystockapp://pago-online?conectado=1")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(b"mystockapp://pago-online?conectado=1", r.content)
 
         cuenta = MercadoPagoCuenta.objects.get(tienda=self.company)
         self.assertEqual(cuenta.mp_metodo_conexion, "oauth")
@@ -83,18 +83,18 @@ class OAuthCallbackTest(TestCase):
         with patch("apps.pagos.api.views.mercadopago.intercambiar_code", return_value=_TOKEN_RESPONSE):
             self.client.get(f"/pagos/mercadopago/oauth/callback/?state={state}&code=abc123")
             r2 = self.client.get(f"/pagos/mercadopago/oauth/callback/?state={state}&code=otro")
-        self.assertEqual(r2.status_code, 302)
-        self.assertEqual(r2['Location'], "mystockapp://pago-online?conectado=0")
+        self.assertEqual(r2.status_code, 200)
+        self.assertIn(b"mystockapp://pago-online?conectado=0", r2.content)
 
     def test_state_invalido_o_vencido_falla_prolijo(self):
         r = self.client.get("/pagos/mercadopago/oauth/callback/?state=no-existe&code=abc123")
-        self.assertEqual(r.status_code, 302)
-        self.assertEqual(r['Location'], "mystockapp://pago-online?conectado=0")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(b"mystockapp://pago-online?conectado=0", r.content)
 
     def test_sin_state_o_code_falla_prolijo(self):
         r = self.client.get("/pagos/mercadopago/oauth/callback/")
-        self.assertEqual(r.status_code, 302)
-        self.assertEqual(r['Location'], "mystockapp://pago-online?conectado=0")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(b"mystockapp://pago-online?conectado=0", r.content)
 
     def test_code_rechazado_por_mercado_pago_falla_prolijo(self):
         import requests
@@ -104,8 +104,8 @@ class OAuthCallbackTest(TestCase):
             side_effect=requests.HTTPError("400"),
         ):
             r = self.client.get(f"/pagos/mercadopago/oauth/callback/?state={state}&code=abc123")
-        self.assertEqual(r.status_code, 302)
-        self.assertEqual(r['Location'], "mystockapp://pago-online?conectado=0")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(b"mystockapp://pago-online?conectado=0", r.content)
         self.assertFalse(MercadoPagoCuenta.objects.filter(tienda=self.company).exists())
 
 

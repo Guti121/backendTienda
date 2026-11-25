@@ -37,21 +37,55 @@ from .throttles import PagosAnonRateThrottle
 
 logger = logging.getLogger(__name__)
 
-# Deep links de Front_Tienda (esquema ya registrado en app.json) a donde
-# vuelve el navegador tras el callback de OAuth.
+# Deep link de Front_Tienda (esquema ya registrado en app.json) — en la app
+# nativa, el navegador lo abre solo y vuelve directo a la pantalla de Pagos
+# en línea. En Front_Tienda **web** no existe ningún manejador para esto (no
+# es un error nuestro: ese esquema solo lo entiende un celular con la app
+# instalada), así que en vez de un 302 directo al deep link (que en un
+# navegador de escritorio deja al dueño en una pantalla rota/en blanco) se
+# muestra una página mínima con el resultado y, de yapa, se intenta el deep
+# link por si el navegador que la abrió sí sabe resolverlo (el celular).
 DEEP_LINK_CONECTADO = "mystockapp://pago-online?conectado=1"
 DEEP_LINK_FALLO = "mystockapp://pago-online?conectado=0"
 OAUTH_STATE_TTL = 600  # 10 min, mismo plazo que documenta Mercado Pago para el `code`
 
 
-def _redirect_a_deep_link(url: str) -> HttpResponse:
-    """Django valida el esquema de `HttpResponseRedirect` contra una lista
-    (http/https/ftp) y rechaza esquemas custom como `mystockapp://` — acá es
-    seguro saltarse esa validación porque la URL siempre es una de las dos
-    constantes de arriba, nunca algo que mande el request."""
-    resp = HttpResponse(status=302)
-    resp['Location'] = url
-    return resp
+def _pagina_resultado_oauth(exito: bool) -> HttpResponse:
+    deep_link = DEEP_LINK_CONECTADO if exito else DEEP_LINK_FALLO
+    mensaje = (
+        "✅ Cuenta de Mercado Pago conectada."
+        if exito else
+        "❌ No se pudo conectar la cuenta de Mercado Pago."
+    )
+    instruccion = (
+        "Ya podés cerrar esta pestaña y volver a Front_Tienda."
+        if exito else
+        "Cerrá esta pestaña y volvé a intentarlo desde Front_Tienda."
+    )
+    html = f"""<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mercado Pago</title>
+<style>
+  body {{ font-family: system-ui, sans-serif; background: #f5f5f5; margin: 0;
+         display: flex; align-items: center; justify-content: center; min-height: 100vh; }}
+  .card {{ background: #fff; border-radius: 12px; padding: 32px 24px; max-width: 360px;
+          text-align: center; box-shadow: 0 2px 12px rgba(0,0,0,.08); }}
+  p {{ color: #555; }}
+</style></head>
+<body>
+  <div class="card">
+    <h2>{mensaje}</h2>
+    <p>{instruccion}</p>
+  </div>
+  <script>
+    // Si esto se abrió dentro de la app (celular), vuelve solo. En un
+    // navegador de escritorio esto no hace nada visible — el mensaje de
+    // arriba ya le dice a la persona qué hacer.
+    window.location.href = "{deep_link}";
+  </script>
+</body></html>"""
+    return HttpResponse(html, status=200, content_type="text/html")
 
 
 class PedidoCreateView(CreateAPIView):
@@ -441,17 +475,17 @@ class OAuthCallbackView(APIView):
         state = request.query_params.get('state')
         code = request.query_params.get('code')
         if not state or not code:
-            return _redirect_a_deep_link(DEEP_LINK_FALLO)
+            return _pagina_resultado_oauth(exito=False)
 
         cache_key = f"mp_oauth_state:{state}"
         datos_state = cache.get(cache_key)
         cache.delete(cache_key)  # de un solo uso, se gastó se haya usado bien o mal
         if not datos_state:
-            return _redirect_a_deep_link(DEEP_LINK_FALLO)
+            return _pagina_resultado_oauth(exito=False)
 
         company = Company.objects.filter(pk=datos_state['company_id']).first()
         if company is None:
-            return _redirect_a_deep_link(DEEP_LINK_FALLO)
+            return _pagina_resultado_oauth(exito=False)
 
         try:
             token_data = mercadopago.intercambiar_code(code, datos_state['code_verifier'])
@@ -459,10 +493,10 @@ class OAuthCallbackView(APIView):
             logger.exception(
                 "Error intercambiando el code de OAuth de Mercado Pago (tienda %s)", company.id,
             )
-            return _redirect_a_deep_link(DEEP_LINK_FALLO)
+            return _pagina_resultado_oauth(exito=False)
 
         mercadopago.conectar_cuenta(company, token_data)
-        return _redirect_a_deep_link(DEEP_LINK_CONECTADO)
+        return _pagina_resultado_oauth(exito=True)
 
 
 class OAuthDesconectarView(APIView):
