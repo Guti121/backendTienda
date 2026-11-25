@@ -476,6 +476,21 @@ real de `electrostore` ("Control Lite 125", $16.500):
    `test_pago_ya_pagado_no_se_reprocesa_aunque_llegue_otro_webhook`).
 4. Reprocesando el pedido real con el fix: quedó `pagado`, `payment_id`
    seteado, y el stock de "Control Lite 125" bajó de verdad (794 → 793).
+5. **Segundo bug encontrado y corregido, probando un pago con titular
+   `OTHE`** (debería simular un rechazo): Mercado Pago no lo rechazó, lo
+   dejó `in_process` / `status_detail: deferred_retry` (difiere la decisión,
+   puede tardar horas en resolverse). El webhook trataba **cualquier cosa
+   que no fuera `approved`** como `fallido` de una — pero `in_process` no es
+   un estado final, y una vez marcado `fallido` la confirmación real
+   posterior quedaba bloqueada por el mismo chequeo de idempotencia (el
+   problema del punto 3, ahora del lado del rechazo). **Corregido**: solo
+   `approved`/`rejected`/`cancelled` cierran el pedido
+   (`mercadopago.es_pago_rechazado`, nuevo); cualquier otro estado
+   (`pending`/`in_process`/`authorized`/`in_mediation`) se guarda de
+   referencia y el pedido sigue `pendiente` hasta la confirmación
+   definitiva. Tests nuevos:
+   `test_webhook_en_proceso_no_es_definitivo_sigue_pendiente`,
+   `test_webhook_en_proceso_luego_aprobado_se_confirma_bien`.
 
 Detalle que no es un bug: completar el login/autorización en las páginas
 reales de Mercado Pago (tanto el checkout como el consentimiento OAuth) **no
