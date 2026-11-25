@@ -262,9 +262,19 @@ class PedidoWebhookView(APIView):
 
         with transaction.atomic():
             pedido = PedidoModel.objects.select_for_update().get(pk=pedido.pk)
-            if pedido.estado != "pendiente":
-                # Reintento de un webhook ya procesado: no-op seguro.
+            if pedido.estado in ("pagado", "fallido"):
+                # Reintento de un webhook ya procesado de verdad: no-op seguro.
                 return Response({"ok": True}, status=status.HTTP_200_OK)
+            if pedido.estado == "cancelado":
+                # Se había auto-cancelado por pendiente >30 min
+                # (expirar_pendientes), pero la confirmación del pago llegó
+                # recién ahora y vino aprobada: no se puede perder una venta
+                # real solo porque tardó en confirmarse. Se procesa igual que
+                # si siguiera pendiente (nunca se había descontado stock).
+                logger.warning(
+                    "Pedido %s ya estaba cancelado (expiró) pero llegó una confirmación de pago; se revierte y procesa.",
+                    pedido.id,
+                )
 
             pedido.mercadopago_payment_id = str(payment_id)
             pedido.mercadopago_respuesta_raw = pago

@@ -42,3 +42,6 @@ Thumbs.db
 
 # Las migraciones SÍ se versionan (antes se ignoraban con */migrations/*.py,
 # lo que provocaba divergencias de esquema entre entornos).
+
+# Permisos personales de Claude Code (por-desarrollador, no por-equipo).
+.claude/settings.local.json

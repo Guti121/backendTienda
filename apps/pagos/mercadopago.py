@@ -174,19 +174,28 @@ def url_autorizacion(state: str, code_challenge: str) -> str:
 def intercambiar_code(code: str, code_verifier: str) -> dict:
     """Cambia el `code` de la autorización por el primer par de tokens.
     Devuelve el JSON completo de Mercado Pago (access_token, refresh_token,
-    expires_in, user_id, public_key, live_mode)."""
-    resp = requests.post(
-        f"{API_BASE}/oauth/token",
-        json={
-            "client_id": settings.MP_CLIENT_ID,
-            "client_secret": settings.MP_CLIENT_SECRET,
-            "grant_type": "authorization_code",
-            "code": code,
-            "redirect_uri": settings.MP_OAUTH_REDIRECT_URI,
-            "code_verifier": code_verifier,
-        },
-        timeout=TIMEOUT,
-    )
+    expires_in, user_id, public_key, live_mode).
+
+    El `Client ID`/`Client Secret` de la aplicación viven solo en "Credenciales
+    de producción" del panel de Mercado Pago, pero eso NO implica que cada
+    conexión sea real: pasando `test_token: true` acá, Mercado Pago devuelve
+    credenciales de prueba igual (documentado oficialmente). `MP_OAUTH_TEST_TOKEN`
+    (bool, default False) es a propósito una bandera temporal para probar el
+    flujo con cuentas de prueba sin arriesgar nada real — se saca cuando se
+    pase a usar la app en serio."""
+    body = {
+        "client_id": settings.MP_CLIENT_ID,
+        "client_secret": settings.MP_CLIENT_SECRET,
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": settings.MP_OAUTH_REDIRECT_URI,
+        "code_verifier": code_verifier,
+    }
+    if getattr(settings, "MP_OAUTH_TEST_TOKEN", False):
+        body["test_token"] = "true"
+    resp = requests.post(f"{API_BASE}/oauth/token", json=body, timeout=TIMEOUT)
+    if not resp.ok:
+        logger.error("Mercado Pago rechazó el intercambio OAuth: %s %s", resp.status_code, resp.text)
     resp.raise_for_status()
     return resp.json()
 

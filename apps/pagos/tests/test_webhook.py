@@ -103,6 +103,33 @@ class PedidoWebhookTest(TestCase):
         self.producto.refresh_from_db()
         self.assertEqual(self.producto.unidades_disponibles, stock_tras_primer_webhook)
 
+    def test_confirmacion_tardia_sobre_pedido_ya_cancelado_se_procesa_igual(self):
+        # El pedido se auto-canceló por pendiente >30 min (expirar_pendientes)
+        # antes de que llegara el webhook, pero el pago sí se aprobó: no se
+        # puede perder la venta solo porque tardó en confirmarse.
+        self.pedido.estado = "cancelado"
+        self.pedido.save(update_fields=["estado"])
+
+        r, _ = self._notificar(estado_pago="approved")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.pedido.refresh_from_db()
+        self.producto.refresh_from_db()
+        self.assertEqual(self.pedido.estado, "pagado")
+        self.assertEqual(self.producto.unidades_disponibles, 3)  # 5 - 2, sí se descuenta
+
+    def test_pago_ya_pagado_no_se_reprocesa_aunque_llegue_otro_webhook(self):
+        r1, _ = self._notificar(estado_pago="approved", payment_id="mp-1")
+        self.assertEqual(r1.status_code, 200, r1.data)
+        self.pedido.refresh_from_db()
+        self.assertEqual(self.pedido.estado, "pagado")
+
+        # Mercado Pago reintenta la misma notificación (o manda otra) sobre
+        # un pedido que ya quedó "pagado" de verdad -> no-op, no "cancelado".
+        r2, _ = self._notificar(estado_pago="approved", payment_id="mp-1")
+        self.assertEqual(r2.status_code, 200, r2.data)
+        self.pedido.refresh_from_db()
+        self.assertEqual(self.pedido.estado, "pagado")
+
     def test_stock_insuficiente_al_confirmar_marca_requiere_revision(self):
         # Se vendió por otro lado mientras el pago estaba en curso.
         self.producto.unidades_disponibles = 1

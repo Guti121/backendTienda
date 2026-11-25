@@ -38,6 +38,12 @@ MP_OAUTH_REDIRECT_URI = os.getenv('MP_OAUTH_REDIRECT_URI')
 # la confirmación por API que ya existe. Se genera en el panel de Mercado
 # Pago, Tus integraciones → la app → Webhooks → Configurar notificación.
 MP_WEBHOOK_SECRET = os.getenv('MP_WEBHOOK_SECRET')
+# Bandera TEMPORAL de desarrollo: el Client ID/Secret solo existen en
+# "Credenciales de producción" del panel de Mercado Pago, pero pasando
+# `test_token: true` en el intercambio OAuth se puede seguir probando con
+# cuentas de prueba sin arriesgar nada real. Sacarla cuando se pase a usar
+# la app en serio (nunca debería estar en True en producción).
+MP_OAUTH_TEST_TOKEN = os.getenv('MP_OAUTH_TEST_TOKEN', 'False') == 'True'
 
 
 

@@ -5,10 +5,15 @@ puedan **pagar en línea** (además del checkout por WhatsApp que ya existía y
 sigue intacto, como alternativa). Cubre los 3 repos: `backendTienda`,
 `catalog-web` y `Front_Tienda`.
 
-Commits: backend `f7c747a` + `5905e1f` (versión con token manual),
-`catalog-web` `0a4d388` + `2ea64ea`, `Front_Tienda` `8e26bd9` + `5aae8fe`.
-**La migración a OAuth (sección 1 y 2 de abajo) está hecha y probada
-(318/318 tests) pero todavía sin commitear** — ver "Pendiente".
+Commits: backend `f7c747a` + `5905e1f` (versión con token manual) +
+`400d33b` (migración a OAuth), `catalog-web` `0a4d388` + `2ea64ea`,
+`Front_Tienda` `8e26bd9` + `5aae8fe` + `411d59f` (UI de conectar/desconectar).
+
+**Probado de punta a punta con una venta real de prueba** (cuenta sandbox,
+sin plata real): conexión de la cuenta, preferencia creada contra la API
+real de Mercado Pago, pago aprobado, webhook procesado, stock descontado.
+Ver "Prueba real de punta a punta" más abajo para el detalle y un bug que
+salió de ahí (ya corregido).
 
 > Nota de proceso: se implementó primero con **ePayco** en la misma sesión de
 > trabajo y se reemplazó por **Mercado Pago** a pedido explícito, antes de
@@ -441,39 +446,72 @@ aplicación, en Webhooks → Configurar notificación.
 
 ---
 
-## 6. Pendiente antes de usarlo con una tienda real
+## 6. Prueba real de punta a punta (hecha)
 
-1. **Nada de la migración a OAuth está commiteado todavía** en ningún repo
-   (backend, Front_Tienda) — son cambios locales sin confirmar.
-2. **Registrar la aplicación de la plataforma en Mercado Pago** (Tus
-   integraciones → crear aplicación) para obtener `MP_CLIENT_ID`/
-   `MP_CLIENT_SECRET` reales, configurar el `redirect_uri`, y generar
-   `MP_WEBHOOK_SECRET` si se quiere la capa extra de firma.
-3. **Probar el flujo de punta a punta con una cuenta real** — se verificó en
-   vivo (sesión de prueba con un token pegado a mano) que:
-   - El token autenticaba bien contra la API real, pero resultó ser de un
-     **usuario de prueba** de Mercado Pago, no de una cuenta real — ver
-     "Modo prueba/producción" arriba. Fue justamente lo que motivó esta
-     migración a OAuth.
-   - Crear una preferencia real **falla si se prueba desde un entorno
-     local** (`CATALOG_WEB_BASE_URL`/`BACKEND_PUBLIC_URL` en `localhost`):
-     Mercado Pago responde `400 invalid_auto_return`/`invalid_notification_url`
-     porque exige URLs públicamente alcanzables. Confirmado contra la API
-     real: con URLs públicas bien formadas, la misma llamada responde `201`
-     con un checkout real — la lógica de `crear_preferencia` está bien, es
-     un tema de entorno. Para probar esto localmente hace falta un túnel
-     público (ngrok/cloudflared u otro) apuntando el backend y catalog-web.
-   - Completar un pago real de prueba contra una cuenta de Mercado Pago
-     requiere además un **usuario de prueba comprador** (distinto del
-     vendedor), creado desde el panel de desarrolladores de Mercado Pago —
-     no se puede simular con una tarjeta de prueba sin esa cuenta.
-4. Configurar en el entorno de producción las variables de entorno nuevas —
+Con un túnel público temporal (`localtunnel` hacia el backend y hacia
+catalog-web), una cuenta de Mercado Pago de prueba conectada (manual, token
+migrado) y dos cuentas de prueba distintas (vendedor y comprador — Mercado
+Pago no deja pagarte a vos mismo, ni en modo prueba), se completó una venta
+real de `electrostore` ("Control Lite 125", $16.500):
+
+1. `crear_preferencia` creó una preferencia real contra la API de Mercado
+   Pago (antes fallaba en local por `back_urls`/`notification_url`
+   apuntando a `localhost` — con el túnel, funciona).
+2. El pago se completó en el checkout real de Mercado Pago con la tarjeta de
+   prueba de Colombia (Visa crédito `4013 5406 8274 6260`, titular `APRO` =
+   aprobado) y quedó `approved` (confirmado contra
+   `GET /v1/payments/search` de la API real).
+3. **Bug encontrado y corregido**: la prueba completa (por las idas y
+   vueltas de encontrar la tarjeta/cuenta correctas) tardó más de los 30
+   minutos que tiene `expirar_pendientes` — el pedido se auto-canceló antes
+   de que llegara la confirmación del pago. El webhook, al ver el pedido en
+   `cancelado` (no `pendiente`), lo trataba como "ya procesado" y lo
+   descartaba en silencio — en producción eso sería cobrarle a un cliente
+   sin registrar la venta ni descontar stock. **Corregido** en
+   `PedidoWebhookView.post` (`apps/pagos/api/views.py`): ahora distingue
+   `pagado`/`fallido` (ya procesado de verdad, no-op correcto) de
+   `cancelado` (se revive y se procesa igual que si siguiera `pendiente`,
+   porque nunca se había descontado stock). Tests nuevos en
+   `test_webhook.py` (`test_confirmacion_tardia_sobre_pedido_ya_cancelado_se_procesa_igual`,
+   `test_pago_ya_pagado_no_se_reprocesa_aunque_llegue_otro_webhook`).
+4. Reprocesando el pedido real con el fix: quedó `pagado`, `payment_id`
+   seteado, y el stock de "Control Lite 125" bajó de verdad (794 → 793).
+
+Detalle que no es un bug: completar el login/autorización en las páginas
+reales de Mercado Pago (tanto el checkout como el consentimiento OAuth) **no
+se puede automatizar** — su propio WAF bloquea cualquier tráfico que no sea
+un navegador real operado por una persona (confirmado: bloquea hasta un
+`requests.get` liso, no es específico de Playwright). Esos pasos los tiene
+que hacer un humano siempre, túnel o no.
+
+## 7. Pendiente antes de usarlo con una tienda real
+
+Ya resuelto (ver sección 6): la app de la plataforma está registrada en
+Mercado Pago, la migración de datos corrió limpia contra la base real de
+desarrollo (verificado: `electrostore` siguió cobrando con su token
+migrado), y se probó un cobro real de punta a punta con cuentas de prueba.
+
+Queda:
+
+1. **Decidir cuándo pushear** estos commits a `origin` (siguen solo en local
+   en los 2 repos tocados, backend y Front_Tienda).
+2. **`MP_OAUTH_TEST_TOKEN=True`** en el `.env` local es una bandera de
+   desarrollo (fuerza que el intercambio OAuth devuelva tokens de prueba
+   aunque el Client ID/Secret sean de producción) — **sacarla del `.env`**
+   antes de conectar una tienda real (`production.py` ya la fuerza en
+   `False` sin importar el `.env`, como red de seguridad, pero en dev
+   conviene apagarla a mano cuando se deje de necesitar).
+3. Configurar en el entorno de producción las variables de entorno nuevas
+   con valores reales (no los túneles temporales de la prueba) —
    `production.py` ya falla el arranque si faltan las obligatorias
    (`PAGOS_ENCRYPTION_KEY`, `BACKEND_PUBLIC_URL`, `CATALOG_WEB_BASE_URL`,
    `MP_CLIENT_ID`, `MP_CLIENT_SECRET`, `MP_OAUTH_REDIRECT_URI`).
-5. Aplicar la migración de datos (`0004_migrar_tokens_manuales`) contra la
-   base real — solo se probó contra SQLite de test hasta ahora, no contra
-   MySQL de desarrollo/producción.
+4. Completar una conexión OAuth real (no la del token manual migrado) con
+   una cuenta de Mercado Pago real de una tienda — lo único probado en vivo
+   hasta ahora fue la generación correcta de la URL de autorización; el
+   click-through de "Conectar" + autorizar todavía no se completó con una
+   cuenta real (sí con cuentas de prueba, indirectamente, vía el token
+   manual).
 6. Cada tienda que quiera aceptar pagos en línea toca "Conectar con Mercado
    Pago" y autoriza con su cuenta real — ya no hace falta copiar ningún
    token a mano (el campo manual queda como respaldo en "Configuración

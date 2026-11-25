@@ -49,6 +49,9 @@ MP_CLIENT_ID = _required('MP_CLIENT_ID')
 MP_CLIENT_SECRET = _required('MP_CLIENT_SECRET')
 MP_OAUTH_REDIRECT_URI = _required('MP_OAUTH_REDIRECT_URI')
 MP_WEBHOOK_SECRET = os.getenv('MP_WEBHOOK_SECRET')
+# Forzado en False siempre en producción, sin importar el .env — es una
+# bandera de prueba de desarrollo, nunca debe usarse con tiendas reales.
+MP_OAUTH_TEST_TOKEN = False
 
 # Solo importa para /admin/ (login por cookie de sesión + CSRF de Django); la
 # API usa JWT (sin SessionAuthentication) y no pasa por esta validación.
