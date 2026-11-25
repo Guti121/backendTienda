@@ -103,16 +103,37 @@ def _devoluciones_ventana(company, inicio, fin):
     de `Devolucion.total` directo (no de sumar `detalles`, que infla con el
     join si una devolución tiene más de una línea); las unidades se agregan
     aparte desde `DevolucionDetalle`.
+
+    `costo_devuelto`: la porción del costo (`valor_mayor_und`, TOTAL de línea)
+    de la línea original que corresponde a lo devuelto — mismo criterio
+    proporcional que usa `DevolucionDetalle.subtotal` al crearse
+    (`factura_detalle.subtotal * cantidad / factura_detalle.cantidad`), pero
+    sobre el costo en vez del precio de venta. Hace falta para no inflar
+    "ganancia neta" del período: esa plata entró en `total_ventas` pero el
+    costo de haberla vendido sigue adentro de `valor_al_por_mayor` (que no se
+    toca al devolver). El join `DevolucionDetalle -> FacturaDetalle` es
+    siempre 1 a 1 (FK hacia arriba), no infla filas como el de `_ventana()`.
+    Mercancía en consignación se excluye: nunca tuvo costo para esta tienda.
     """
     total = Devolucion.objects.filter(
         tienda=company, creado_en__gte=inicio, creado_en__lt=fin
     ).aggregate(t=Sum("total"))["t"]
-    productos = DevolucionDetalle.objects.filter(
+    detalles = DevolucionDetalle.objects.filter(
         tienda=company, creado_en__gte=inicio, creado_en__lt=fin
-    ).aggregate(c=Sum("cantidad"))["c"]
+    )
+    productos = detalles.aggregate(c=Sum("cantidad"))["c"]
+    costo = detalles.exclude(factura_detalle__producto__es_consignacion=True).aggregate(
+        costo=Sum(
+            ExpressionWrapper(
+                F("factura_detalle__valor_mayor_und") * F("cantidad") / F("factura_detalle__cantidad"),
+                output_field=DecimalField(max_digits=12, decimal_places=2),
+            )
+        )
+    )["costo"]
     return {
         "total_devoluciones": total or 0,
         "productos_devueltos": productos or 0,
+        "costo_devuelto": costo or 0,
     }
 
 
@@ -254,18 +275,32 @@ class ResumenVentasMensualView(APIView):
             lambda: _devoluciones_ventana(company, *month_bounds(year, month)),
         )
         total_ventas = v["total_subtotal"]
+        valor_al_por_mayor = v["total_valor_mayor_und"]
+        costos_fijos_cubiertos = v["total_valor_con_CF"]
+        total_devoluciones = dv["total_devoluciones"]
+        costo_devuelto = dv["costo_devuelto"]
+        # El costo de lo devuelto sigue adentro de valor_al_por_mayor (la
+        # devolución nunca lo toca) — hay que restarlo acá para que la
+        # ganancia neta sí refleje las devoluciones, no solo "total ventas
+        # netas". Ver el docstring de `_devoluciones_ventana`.
+        ganancia_neta = (
+            (total_ventas - total_devoluciones)
+            - (valor_al_por_mayor - costo_devuelto)
+            - costos_fijos_cubiertos
+        )
         return Response({
             "mes": month,
             "año": year,
             "tienda": company.name,
             "resumen": {
                 "productos_vendidos": v["productos_vendidos"],
-                "costos_fijos_cubiertos": v["total_valor_con_CF"],
-                "valor_al_por_mayor": v["total_valor_mayor_und"],
+                "costos_fijos_cubiertos": costos_fijos_cubiertos,
+                "valor_al_por_mayor": valor_al_por_mayor,
                 "total_ventas": total_ventas,
-                "total_devoluciones": dv["total_devoluciones"],
+                "total_devoluciones": total_devoluciones,
                 "productos_devueltos": dv["productos_devueltos"],
-                "total_ventas_netas": total_ventas - dv["total_devoluciones"],
+                "total_ventas_netas": total_ventas - total_devoluciones,
+                "ganancia_neta": ganancia_neta,
             },
             "ganancia_por_consignacion": ganancia_desglosada,
         }, status=status.HTTP_200_OK)

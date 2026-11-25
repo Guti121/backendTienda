@@ -13,10 +13,12 @@ from apps.base.tests.factories import make_company, make_product, make_user
 from apps.shoppingcart.models import Factura, FacturaDetalle
 
 
-def make_venta(company, creador, producto, cantidad, cuando=None, descuento=0):
+def make_venta(company, creador, producto, cantidad, cuando=None, descuento=0, costo_mayorista=0):
     """Factura de una línea. FacturaDetalle.save() congela el snapshot del
     producto; subtotal se pasa a mano. `cuando` (aware) fuerza creado_en
-    (auto_now_add) vía UPDATE posterior. `descuento` = % general de la factura."""
+    (auto_now_add) vía UPDATE posterior. `descuento` = % general de la factura.
+    `costo_mayorista` = costo UNITARIO (valor_mayor_und se guarda como total
+    de línea, ver comentario en inventrio_views.py)."""
     bruto = Decimal(producto.valor) * cantidad
     factura = Factura.objects.create(
         subtotal=bruto, descuento_porcentaje=descuento,
@@ -26,7 +28,7 @@ def make_venta(company, creador, producto, cantidad, cuando=None, descuento=0):
     det = FacturaDetalle.objects.create(
         factura=factura, producto=producto, cantidad=cantidad,
         subtotal=Decimal(producto.valor) * cantidad,
-        valor_und=0, valor_mayor_und=0, valor_con_CF=0,
+        valor_und=0, valor_mayor_und=Decimal(costo_mayorista) * cantidad, valor_con_CF=0,
         tienda=company, creado_por=creador,
     )
     if cuando is not None:
@@ -222,6 +224,32 @@ class InventarioResumenYMensualTest(TestCase):
         self.assertEqual(res_dev["productos_devueltos"], 1)
         self.assertEqual(Decimal(str(res_dev["total_devoluciones"])), Decimal("1000"))
         self.assertEqual(Decimal(str(res_dev["total_ventas_netas"])), Decimal("-1000"))
+
+    def test_ganancia_neta_descuenta_el_costo_de_lo_devuelto(self):
+        # Vende 3 a $1000 (costo $600 c/u) y devuelve 1 el mismo día.
+        factura = make_venta(
+            self.company, self.creador, self.prod, 3, costo_mayorista=600,
+        )
+        detalle = FacturaDetalle.objects.get(factura=factura)
+        make_devolucion(self.company, self.creador, detalle, 1)
+
+        hoy = date.today()
+        r = self.client.get(f"/inventario/resumen/?month={hoy.month}&year={hoy.year}")
+        resumen = r.data["resumen"]
+        self.assertEqual(Decimal(str(resumen["total_ventas"])), Decimal("3000"))
+        self.assertEqual(Decimal(str(resumen["valor_al_por_mayor"])), Decimal("1800"))
+        self.assertEqual(Decimal(str(resumen["total_devoluciones"])), Decimal("1000"))
+        self.assertEqual(Decimal(str(resumen["total_ventas_netas"])), Decimal("2000"))
+        # Sin la devolución la ganancia sería 3000-1800=1200; al devolver 1
+        # unidad se pierde exactamente su margen (1000-600=400) -> 800.
+        self.assertEqual(Decimal(str(resumen["ganancia_neta"])), Decimal("800"))
+
+    def test_ganancia_neta_sin_devoluciones_no_cambia(self):
+        make_venta(self.company, self.creador, self.prod, 2, costo_mayorista=600)
+        hoy = date.today()
+        r = self.client.get(f"/inventario/resumen/?month={hoy.month}&year={hoy.year}")
+        resumen = r.data["resumen"]
+        self.assertEqual(Decimal(str(resumen["ganancia_neta"])), Decimal("800"))  # 2000-1200
 
     def test_mensual_lista_meses_con_ventas(self):
         make_venta(self.company, self.creador, self.prod, 2)
