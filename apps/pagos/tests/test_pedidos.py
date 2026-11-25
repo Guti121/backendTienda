@@ -7,13 +7,14 @@ from rest_framework.test import APIClient
 from apps.base.models import TipoUsuario
 from apps.base.tests.factories import make_company, make_descuento, make_product, make_tipo, make_user
 from apps.pagos.models import PedidoModel
-from apps.pagos.crypto import cifrar
 
 
-def _habilitar_pago_online(company, token="TEST-demo-token"):
+def _habilitar_pago_online(company):
+    # `mercadopago.crear_preferencia`/`consultar_pago` están mockeados en
+    # todos los tests de este módulo (no llaman de verdad a Mercado Pago), así
+    # que no hace falta una cuenta conectada de verdad — solo el toggle.
     company.acepta_pago_online = True
-    company.mercadopago_access_token_cifrado = cifrar(token)
-    company.save(update_fields=["acepta_pago_online", "mercadopago_access_token_cifrado"])
+    company.save(update_fields=["acepta_pago_online"])
 
 
 def _producto_publicado(company, creador, **kwargs):

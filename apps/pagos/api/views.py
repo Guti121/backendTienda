@@ -1,10 +1,16 @@
+import base64
+import hashlib
 import logging
+import secrets
 from collections import defaultdict
 from decimal import Decimal
 from uuid import uuid4
 
 import requests
+from django.conf import settings
+from django.core.cache import cache
 from django.db import transaction
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
@@ -16,11 +22,12 @@ from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from Tienda_Virtual.globalFunctions import company_owner
 from apps.base.api.fields import redondear_pesos
-from apps.base.api.user.viewsPermissions import IsWorkerOrCreator
+from apps.base.api.user.viewsPermissions import IsWorkerOrCreator, isCreator
 from apps.colletion.models import DescuentoProducto, ProductModel, TallaModel
 from apps.myStore.models import Company
 
 from .. import mercadopago
+from ..mercadopago import MercadoPagoError
 from ..models import PedidoDetalleModel, PedidoModel
 from ..services import expirar_pendientes
 from .serializers import (
@@ -29,6 +36,22 @@ from .serializers import (
 from .throttles import PagosAnonRateThrottle
 
 logger = logging.getLogger(__name__)
+
+# Deep links de Front_Tienda (esquema ya registrado en app.json) a donde
+# vuelve el navegador tras el callback de OAuth.
+DEEP_LINK_CONECTADO = "mystockapp://pago-online?conectado=1"
+DEEP_LINK_FALLO = "mystockapp://pago-online?conectado=0"
+OAUTH_STATE_TTL = 600  # 10 min, mismo plazo que documenta Mercado Pago para el `code`
+
+
+def _redirect_a_deep_link(url: str) -> HttpResponse:
+    """Django valida el esquema de `HttpResponseRedirect` contra una lista
+    (http/https/ftp) y rechaza esquemas custom como `mystockapp://` — acá es
+    seguro saltarse esa validación porque la URL siempre es una de las dos
+    constantes de arriba, nunca algo que mande el request."""
+    resp = HttpResponse(status=302)
+    resp['Location'] = url
+    return resp
 
 
 class PedidoCreateView(CreateAPIView):
@@ -166,6 +189,11 @@ class PedidoCreateView(CreateAPIView):
 
         try:
             checkout_url = mercadopago.crear_preferencia(company, pedido)
+        except MercadoPagoError:
+            return Response(
+                {"error": "Esta tienda no tiene conectada una cuenta de Mercado Pago."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         except requests.RequestException:
             logger.exception("Error creando la preferencia de Mercado Pago (pedido %s)", pedido.id)
             return Response(
@@ -209,6 +237,21 @@ class PedidoWebhookView(APIView):
             # Notificación de un tipo que no es "payment" (Mercado Pago manda
             # varios tipos de evento) — no hay nada que confirmar todavía.
             return Response({"ok": True}, status=status.HTTP_200_OK)
+
+        # Capa extra sobre la confirmación por API de abajo (que sigue
+        # siendo la que manda) — opcional: si no hay MP_WEBHOOK_SECRET
+        # configurada, se sigue funcionando igual que siempre.
+        webhook_secret = getattr(settings, 'MP_WEBHOOK_SECRET', None)
+        if webhook_secret:
+            firma_valida = mercadopago.validar_firma_webhook(
+                x_signature=request.headers.get('x-signature'),
+                x_request_id=request.headers.get('x-request-id'),
+                data_id=request.query_params.get('data.id'),
+                secret=webhook_secret,
+            )
+            if not firma_valida:
+                logger.warning("Firma de webhook inválida (pedido %s)", referencia)
+                return Response({"error": "Firma inválida."}, status=status.HTTP_401_UNAUTHORIZED)
 
         pago = mercadopago.consultar_pago(pedido.tienda, payment_id)
         if not pago or str(pago.get('external_reference')) != pedido.referencia_pago:
@@ -333,3 +376,83 @@ class PedidoDetailView(RetrieveAPIView):
         company = company_owner(self.request.user)
         return (PedidoModel.objects.filter(tienda=company)
                 .prefetch_related('detalles__producto'))
+
+
+def _code_challenge(code_verifier: str) -> str:
+    digest = hashlib.sha256(code_verifier.encode()).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+
+class OAuthIniciarView(APIView):
+    """Genera la URL de autorización de Mercado Pago para esta tienda.
+    Creator-only: conectar la cuenta de cobro es tan sensible como editarla."""
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated, isCreator]
+
+    def get(self, request, *args, **kwargs):
+        company = company_owner(request.user)
+        if company is None:
+            return Response({"error": "No tienes una empresa asociada."}, status=status.HTTP_404_NOT_FOUND)
+
+        state = secrets.token_urlsafe(24)
+        code_verifier = secrets.token_urlsafe(64)
+        cache.set(
+            f"mp_oauth_state:{state}",
+            {"company_id": company.id, "code_verifier": code_verifier},
+            timeout=OAUTH_STATE_TTL,
+        )
+        url = mercadopago.url_autorizacion(state, _code_challenge(code_verifier))
+        return Response({"url": url})
+
+
+class OAuthCallbackView(APIView):
+    """A donde Mercado Pago redirige al dueño de la tienda tras autorizar (o
+    cancelar) la conexión. Anónima: la llama el navegador del dueño, no
+    nuestro frontend — por eso el resultado se comunica con un deep link a
+    Front_Tienda, no con un body de API."""
+    authentication_classes = []
+    permission_classes = []
+    # Sin throttle: a diferencia de los otros endpoints anónimos de este
+    # archivo, acá no hay nada que adivinar por fuerza bruta — `state` ya es
+    # un token aleatorio de un solo uso con 10 minutos de vida.
+
+    def get(self, request, *args, **kwargs):
+        state = request.query_params.get('state')
+        code = request.query_params.get('code')
+        if not state or not code:
+            return _redirect_a_deep_link(DEEP_LINK_FALLO)
+
+        cache_key = f"mp_oauth_state:{state}"
+        datos_state = cache.get(cache_key)
+        cache.delete(cache_key)  # de un solo uso, se gastó se haya usado bien o mal
+        if not datos_state:
+            return _redirect_a_deep_link(DEEP_LINK_FALLO)
+
+        company = Company.objects.filter(pk=datos_state['company_id']).first()
+        if company is None:
+            return _redirect_a_deep_link(DEEP_LINK_FALLO)
+
+        try:
+            token_data = mercadopago.intercambiar_code(code, datos_state['code_verifier'])
+        except requests.RequestException:
+            logger.exception(
+                "Error intercambiando el code de OAuth de Mercado Pago (tienda %s)", company.id,
+            )
+            return _redirect_a_deep_link(DEEP_LINK_FALLO)
+
+        mercadopago.conectar_cuenta(company, token_data)
+        return _redirect_a_deep_link(DEEP_LINK_CONECTADO)
+
+
+class OAuthDesconectarView(APIView):
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated, isCreator]
+
+    def post(self, request, *args, **kwargs):
+        company = company_owner(request.user)
+        if company is None:
+            return Response({"error": "No tienes una empresa asociada."}, status=status.HTTP_404_NOT_FOUND)
+        mercadopago.desconectar_cuenta(company)
+        company.acepta_pago_online = False
+        company.save(update_fields=['acepta_pago_online'])
+        return Response({"ok": True})

@@ -7,7 +7,6 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from apps.base.tests.factories import make_company, make_product, make_tipo
-from apps.pagos.crypto import cifrar
 from apps.pagos.models import PedidoDetalleModel, PedidoModel
 
 _CHECKOUT_URL = "https://www.mercadopago.com/checkout/fake"
@@ -28,8 +27,7 @@ class PedidoConsignacionCreateTest(TestCase):
     def setUp(self):
         self.company, self.creador = make_company()
         self.company.acepta_pago_online = True
-        self.company.mercadopago_access_token_cifrado = cifrar("TEST-demo-token")
-        self.company.save(update_fields=["acepta_pago_online", "mercadopago_access_token_cifrado"])
+        self.company.save(update_fields=["acepta_pago_online"])
         self.tipo = make_tipo(self.company, self.creador)
         self.producto = _producto_consignacion_publicado(self.company, self.creador, self.tipo)
         self.client = APIClient()
@@ -46,8 +44,6 @@ class PedidoConsignacionCreateTest(TestCase):
 class PedidoConsignacionWebhookTest(TestCase):
     def setUp(self):
         self.company, self.creador = make_company()
-        self.company.mercadopago_access_token_cifrado = cifrar("TEST-demo-token")
-        self.company.save(update_fields=["mercadopago_access_token_cifrado"])
         self.tipo = make_tipo(self.company, self.creador)
         self.producto = _producto_consignacion_publicado(self.company, self.creador, self.tipo)
         self.pedido = PedidoModel.objects.create(

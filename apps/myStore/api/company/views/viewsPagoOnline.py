@@ -30,7 +30,12 @@ class PagoOnlineConfigAPIView(UpdateAPIView):
     def patch(self, request, *args, **kwargs):
         company = self.get_object()
 
-        allowed_fields = set(self.get_serializer().fields) - {'mercadopago_access_token_estado'}
+        campos_de_solo_lectura = {
+            'mercadopago_access_token_estado', 'mercadopago_conectado',
+            'mercadopago_metodo_conexion', 'mercadopago_user_id',
+            'mercadopago_live_mode', 'mercadopago_conectado_en',
+        }
+        allowed_fields = set(self.get_serializer().fields) - campos_de_solo_lectura
         data = {key: value for key, value in request.data.items() if key in allowed_fields}
 
         if not data:

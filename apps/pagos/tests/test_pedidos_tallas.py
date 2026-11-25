@@ -7,7 +7,6 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from apps.base.tests.factories import make_company, make_product, make_talla, make_tipo
-from apps.pagos.crypto import cifrar
 from apps.pagos.models import PedidoModel
 
 _CHECKOUT_URL = "https://www.mercadopago.com/checkout/fake"
@@ -15,8 +14,7 @@ _CHECKOUT_URL = "https://www.mercadopago.com/checkout/fake"
 
 def _habilitar_pago_online(company):
     company.acepta_pago_online = True
-    company.mercadopago_access_token_cifrado = cifrar("TEST-demo-token")
-    company.save(update_fields=["acepta_pago_online", "mercadopago_access_token_cifrado"])
+    company.save(update_fields=["acepta_pago_online"])
 
 
 def _producto_publicado_con_talla(company, creador, tipo):
@@ -72,8 +70,6 @@ class PedidoConTallaCreateTest(TestCase):
 class PedidoConTallaWebhookTest(TestCase):
     def setUp(self):
         self.company, self.creador = make_company()
-        self.company.mercadopago_access_token_cifrado = cifrar("TEST-demo-token")
-        self.company.save(update_fields=["mercadopago_access_token_cifrado"])
         self.tipo = make_tipo(self.company, self.creador)
         self.producto, self.talla = _producto_publicado_con_talla(self.company, self.creador, self.tipo)
         self.pedido = PedidoModel.objects.create(

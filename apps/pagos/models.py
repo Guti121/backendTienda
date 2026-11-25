@@ -52,6 +52,39 @@ class PedidoModel(BaseModel):
         return f"Pedido {self.id} ({self.estado})"
 
 
+class MercadoPagoCuenta(BaseModel):
+    """Estado de la conexión de Mercado Pago de una tienda. Separado de
+    `Company` a propósito: agrupa en un solo lugar las 7 piezas de estado
+    que trae OAuth (tokens, expiración, identidad del vendedor, modo) en vez
+    de seguir agregando campos sueltos a un modelo ya grande.
+
+    `mp_metodo_conexion`: 'oauth' (conectado por el flujo nuevo) o 'manual'
+    (pegó su propio access_token a mano, flujo viejo que se mantiene como
+    respaldo). Vacío + `tienda.acepta_pago_online=False` = desconectada
+    (nunca se conectó, o se desconectó porque falló una renovación).
+    """
+    MANUAL = "manual"
+    OAUTH = "oauth"
+    METODO_CHOICES = [(OAUTH, "OAuth"), (MANUAL, "Manual")]
+
+    tienda = models.OneToOneField(
+        "myStore.Company", related_name="mercadopago_cuenta", on_delete=models.CASCADE)
+    mp_access_token_cifrado = models.BinaryField(blank=True, null=True)
+    mp_refresh_token_cifrado = models.BinaryField(blank=True, null=True)
+    mp_token_expira_en = models.DateTimeField(null=True, blank=True)
+    mp_user_id = models.CharField(max_length=32, blank=True, default="")
+    mp_public_key = models.CharField(max_length=255, blank=True, default="")
+    # None = desconocido (token manual nunca usado todavía); True/False una
+    # vez que se sabe de verdad (OAuth lo trae en la respuesta del token).
+    mp_live_mode = models.BooleanField(null=True, blank=True)
+    mp_conectado_en = models.DateTimeField(null=True, blank=True)
+    mp_metodo_conexion = models.CharField(
+        max_length=10, choices=METODO_CHOICES, blank=True, default="")
+
+    def __str__(self):
+        return f"MercadoPagoCuenta({self.tienda_id}, {self.mp_metodo_conexion or 'desconectada'})"
+
+
 class PedidoDetalleModel(BaseModel):
     pedido = models.ForeignKey(
         "pagos.PedidoModel", related_name="detalles", on_delete=models.CASCADE)

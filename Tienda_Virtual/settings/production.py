@@ -42,6 +42,14 @@ PAGOS_ENCRYPTION_KEY = _required('PAGOS_ENCRYPTION_KEY')
 BACKEND_PUBLIC_URL = _required('BACKEND_PUBLIC_URL')
 CATALOG_WEB_BASE_URL = _required('CATALOG_WEB_BASE_URL')
 
+# OAuth de Mercado Pago (apps/pagos/mercadopago.py) — obligatorias: sin esto
+# no se puede conectar ninguna tienda. MP_WEBHOOK_SECRET es la única opcional
+# (capa extra sobre la confirmación por API, que funciona igual sin ella).
+MP_CLIENT_ID = _required('MP_CLIENT_ID')
+MP_CLIENT_SECRET = _required('MP_CLIENT_SECRET')
+MP_OAUTH_REDIRECT_URI = _required('MP_OAUTH_REDIRECT_URI')
+MP_WEBHOOK_SECRET = os.getenv('MP_WEBHOOK_SECRET')
+
 # Solo importa para /admin/ (login por cookie de sesión + CSRF de Django); la
 # API usa JWT (sin SessionAuthentication) y no pasa por esta validación.
 # Opcional a propósito: mientras no haya dominio + HTTPS (SECURE_SSL_REDIRECT

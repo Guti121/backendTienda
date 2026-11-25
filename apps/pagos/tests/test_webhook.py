@@ -5,15 +5,12 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from apps.base.tests.factories import make_company, make_product, make_tipo
-from apps.pagos.crypto import cifrar
 from apps.pagos.models import PedidoDetalleModel, PedidoModel
 
 
 class PedidoWebhookTest(TestCase):
     def setUp(self):
         self.company, self.creador = make_company()
-        self.company.mercadopago_access_token_cifrado = cifrar("TEST-demo-token")
-        self.company.save(update_fields=["mercadopago_access_token_cifrado"])
         self.tipo = make_tipo(self.company, self.creador)
         self.producto = make_product(self.company, self.creador, valor="10000", stock=5, tipo=self.tipo)
         self.pedido = PedidoModel.objects.create(

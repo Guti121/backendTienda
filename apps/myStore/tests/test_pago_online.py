@@ -23,7 +23,10 @@ class PagoOnlineConfigTest(TestCase):
         self.assertEqual(r.status_code, 200, r.data)
         self.company.refresh_from_db()
         self.assertTrue(self.company.acepta_pago_online)
-        self.assertIsNotNone(self.company.mercadopago_access_token_cifrado)
+        # El token manual ahora se guarda en MercadoPagoCuenta (OAuth), no en
+        # el campo viejo de Company.
+        self.assertIsNotNone(self.company.mercadopago_cuenta.mp_access_token_cifrado)
+        self.assertEqual(self.company.mercadopago_cuenta.mp_metodo_conexion, "manual")
 
     def test_get_nunca_devuelve_el_access_token(self):
         self.client.patch("/store/pagoOnline/", {"mercadopago_access_token": "TEST-1234567890"}, format="json")

@@ -52,28 +52,60 @@ class RetrieveCompanySerializer(serializers.ModelSerializer):
 
 class PagoOnlineConfigSerializer(serializers.ModelSerializer):
     """Config de pago en línea (Mercado Pago) de la propia tienda. El access
-    token es write-only: nunca se devuelve en texto plano ni cifrado, solo un
-    estado (`mercadopago_access_token_estado`) que dice si está configurado y
-    en qué modo (prueba/producción, según el prefijo del propio token)."""
+    token manual (respaldo, "Configuración avanzada") es write-only: nunca se
+    devuelve en texto plano ni cifrado. El flujo normal es OAuth (ver
+    apps/pagos/api/views.py `OAuthIniciarView`/`OAuthCallbackView`), que deja
+    todo en el `MercadoPagoCuenta` de la tienda — acá solo se expone su
+    estado de solo lectura."""
     mercadopago_access_token = serializers.CharField(
         write_only=True, required=False, allow_blank=True)
     mercadopago_access_token_estado = serializers.SerializerMethodField()
+    mercadopago_conectado = serializers.SerializerMethodField()
+    mercadopago_metodo_conexion = serializers.SerializerMethodField()
+    mercadopago_user_id = serializers.SerializerMethodField()
+    mercadopago_live_mode = serializers.SerializerMethodField()
+    mercadopago_conectado_en = serializers.SerializerMethodField()
 
     class Meta:
         model = Company
         fields = ['acepta_pago_online',
-                  'mercadopago_access_token', 'mercadopago_access_token_estado']
+                  'mercadopago_access_token', 'mercadopago_access_token_estado',
+                  'mercadopago_conectado', 'mercadopago_metodo_conexion',
+                  'mercadopago_user_id', 'mercadopago_live_mode', 'mercadopago_conectado_en']
+
+    def _cuenta(self, obj):
+        return getattr(obj, 'mercadopago_cuenta', None)
 
     def get_mercadopago_access_token_estado(self, obj):
         from apps.pagos.mercadopago import modo
         m = modo(obj)
         return f"configurada (modo {m})" if m else "sin configurar"
 
+    def get_mercadopago_conectado(self, obj):
+        cuenta = self._cuenta(obj)
+        return bool(cuenta and cuenta.mp_metodo_conexion)
+
+    def get_mercadopago_metodo_conexion(self, obj):
+        cuenta = self._cuenta(obj)
+        return cuenta.mp_metodo_conexion if cuenta else ""
+
+    def get_mercadopago_user_id(self, obj):
+        cuenta = self._cuenta(obj)
+        return cuenta.mp_user_id if cuenta else ""
+
+    def get_mercadopago_live_mode(self, obj):
+        cuenta = self._cuenta(obj)
+        return cuenta.mp_live_mode if cuenta else None
+
+    def get_mercadopago_conectado_en(self, obj):
+        cuenta = self._cuenta(obj)
+        return cuenta.mp_conectado_en if cuenta else None
+
     def update(self, instance, validated_data):
         access_token = validated_data.pop('mercadopago_access_token', None)
         if access_token:
-            from apps.pagos.crypto import cifrar
-            instance.mercadopago_access_token_cifrado = cifrar(access_token)
+            from apps.pagos.mercadopago import conectar_token_manual
+            conectar_token_manual(instance, access_token)
         return super().update(instance, validated_data)
 
 

@@ -28,6 +28,17 @@ PAGOS_ENCRYPTION_KEY = os.getenv('PAGOS_ENCRYPTION_KEY')
 BACKEND_PUBLIC_URL = os.getenv('BACKEND_PUBLIC_URL', 'http://127.0.0.1:8000')
 CATALOG_WEB_BASE_URL = os.getenv('CATALOG_WEB_BASE_URL', 'http://localhost:3000')
 
+# OAuth de Mercado Pago (apps/pagos/mercadopago.py): una sola aplicación de la
+# plataforma, registrada en el panel de Mercado Pago, autorizada una vez por
+# cada tienda. Obligatorias en producción (ver settings/production.py).
+MP_CLIENT_ID = os.getenv('MP_CLIENT_ID')
+MP_CLIENT_SECRET = os.getenv('MP_CLIENT_SECRET')
+MP_OAUTH_REDIRECT_URI = os.getenv('MP_OAUTH_REDIRECT_URI')
+# Capa extra de validación del webhook (x-signature) — opcional, no reemplaza
+# la confirmación por API que ya existe. Se genera en el panel de Mercado
+# Pago, Tus integraciones → la app → Webhooks → Configurar notificación.
+MP_WEBHOOK_SECRET = os.getenv('MP_WEBHOOK_SECRET')
+
 
 
 
