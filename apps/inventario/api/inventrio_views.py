@@ -22,7 +22,7 @@ from Tienda_Virtual.dateutils import day_bounds, month_bounds
 from Tienda_Virtual.globalFunctions import company_owner
 from apps.base.api.user.viewsPermissions import isCreator
 from apps.colletion.models import ProductModel
-from apps.shoppingcart.models import Devolucion, DevolucionDetalle, Factura, FacturaDetalle
+from apps.shoppingcart.models import CajaModel, Devolucion, DevolucionDetalle, Factura, FacturaDetalle
 
 from .cache import cached_report
 
@@ -42,10 +42,14 @@ def _ventana(company, inicio, fin):
     `total_subtotal` (lo vendido en pesos) sale de `Factura.total`, que ya
     descuenta el % general de la venta; sumar `FacturaDetalle.subtotal` lo
     ignoraría. Se agrega aparte para no inflar la suma con el join a detalles.
+
+    Excluye facturas anuladas (se cobró pero no se entregó nada y se
+    reembolsó por fuera — ver PedidoResolverStockView): no fueron una venta
+    real, no deben contar acá.
     """
     detalles = FacturaDetalle.objects.filter(
-        tienda=company, creado_en__gte=inicio, creado_en__lt=fin
-    )
+        tienda=company, creado_en__gte=inicio, creado_en__lt=fin,
+    ).exclude(factura__anulada=True)
     agg = detalles.aggregate(**_AGG)
     total = Factura.objects.filter(
         pk__in=detalles.values("factura")
@@ -65,13 +69,29 @@ def _ganancia_por_consignacion(company, inicio, fin):
     tipos de producto, así que esto es una aproximación informativa para ver
     de dónde sale la ganancia — no debe usarse para cuadrar caja (para eso
     está el resumen de `_ventana()`, que sí es exacto).
+
+    Resta las devoluciones de cada bucket por separado — mismo criterio que
+    `_devoluciones_ventana`: el costo de lo devuelto en consignación NO se
+    resta porque nunca fue costo propio para esta tienda (ver su docstring).
+    Sin esto, la suma de "propio" + "consignación" ignoraba las devoluciones
+    por completo y no cuadraba con `ganancia_neta` del resumen general.
     """
     base = FacturaDetalle.objects.filter(
+        tienda=company, creado_en__gte=inicio, creado_en__lt=fin,
+    ).exclude(factura__anulada=True)
+    devoluciones = DevolucionDetalle.objects.filter(
         tienda=company, creado_en__gte=inicio, creado_en__lt=fin
     )
     filtros = {
         "propio": Q(producto__es_consignacion=False) | Q(producto__isnull=True),
         "consignacion": Q(producto__es_consignacion=True),
+    }
+    filtros_dev = {
+        "propio": (
+            Q(factura_detalle__producto__es_consignacion=False)
+            | Q(factura_detalle__producto__isnull=True)
+        ),
+        "consignacion": Q(factura_detalle__producto__es_consignacion=True),
     }
     out = {}
     for key, cond in filtros.items():
@@ -85,12 +105,33 @@ def _ganancia_por_consignacion(company, inicio, fin):
         valor_al_por_mayor = agg["valor_al_por_mayor"] or 0
         costos_fijos_cubiertos = agg["costos_fijos_cubiertos"] or 0
         total_ventas = agg["total_ventas"] or 0
+
+        dev_base = devoluciones.filter(filtros_dev[key])
+        total_devuelto = dev_base.aggregate(t=Sum("subtotal"))["t"] or 0
+        if key == "propio":
+            costo_devuelto = dev_base.aggregate(
+                costo=Sum(
+                    ExpressionWrapper(
+                        F("factura_detalle__valor_mayor_und") * F("cantidad")
+                        / F("factura_detalle__cantidad"),
+                        output_field=DecimalField(max_digits=12, decimal_places=2),
+                    )
+                )
+            )["costo"] or 0
+        else:
+            costo_devuelto = 0
+
         out[key] = {
             "productos_vendidos": productos_vendidos,
             "valor_al_por_mayor": valor_al_por_mayor,
             "costos_fijos_cubiertos": costos_fijos_cubiertos,
             "total_ventas": total_ventas,
-            "ganancia": total_ventas - valor_al_por_mayor - costos_fijos_cubiertos,
+            "total_devuelto": total_devuelto,
+            "ganancia": (
+                (total_ventas - total_devuelto)
+                - (valor_al_por_mayor - costo_devuelto)
+                - costos_fijos_cubiertos
+            ),
         }
     return out
 
@@ -134,6 +175,29 @@ def _devoluciones_ventana(company, inicio, fin):
         "total_devoluciones": total or 0,
         "productos_devueltos": productos or 0,
         "costo_devuelto": costo or 0,
+    }
+
+
+def _caja_diferencias_ventana(company, inicio, fin):
+    """Sobrantes/faltantes de cuadre de caja en [inicio, fin), por la fecha
+    de CIERRE del turno (`cerrada_en`), no la de apertura — un turno que se
+    abrió un día y se cerró al día siguiente cuenta para el día del cierre,
+    que es cuando se supo si sobró o faltó plata.
+
+    `diferencia` = declarado - esperado (ver CajaCerrarView): negativa es
+    faltante (se perdió plata), positiva es sobrante. Se agregan por
+    separado para no mezclar faltantes de un turno con sobrantes de otro en
+    la misma suma.
+    """
+    cajas = CajaModel.objects.filter(
+        tienda=company, cerrada_en__isnull=False,
+        cerrada_en__gte=inicio, cerrada_en__lt=fin,
+    )
+    faltante = cajas.filter(diferencia__lt=0).aggregate(t=Sum("diferencia"))["t"] or 0
+    sobrante = cajas.filter(diferencia__gt=0).aggregate(t=Sum("diferencia"))["t"] or 0
+    return {
+        "perdidas_caja": abs(faltante),
+        "sobrantes_caja": sobrante,
     }
 
 
@@ -185,7 +249,11 @@ class InventarioView(APIView):
                 dia = date(year, month, d)
                 v = _ventana(company, *day_bounds(dia))
                 dv = _devoluciones_ventana(company, *day_bounds(dia))
-                if not v["facturas_total"] and not dv["total_devoluciones"]:
+                cd = _caja_diferencias_ventana(company, *day_bounds(dia))
+                if (
+                    not v["facturas_total"] and not dv["total_devoluciones"]
+                    and not cd["perdidas_caja"] and not cd["sobrantes_caja"]
+                ):
                     continue
                 filas.append({
                     "fecha": dia.isoformat(),
@@ -194,6 +262,8 @@ class InventarioView(APIView):
                     "total_subtotal": v["total_subtotal"],
                     "total_devoluciones": dv["total_devoluciones"],
                     "productos_devueltos": dv["productos_devueltos"],
+                    "perdidas_caja": cd["perdidas_caja"],
+                    "sobrantes_caja": cd["sobrantes_caja"],
                 })
             return filas
 
@@ -212,7 +282,11 @@ class InventarioMesView(APIView):
         def fila_mes(y, m):
             v = _ventana(company, *month_bounds(y, m))
             dv = _devoluciones_ventana(company, *month_bounds(y, m))
-            if not v["facturas_total"] and not dv["total_devoluciones"]:
+            cd = _caja_diferencias_ventana(company, *month_bounds(y, m))
+            if (
+                not v["facturas_total"] and not dv["total_devoluciones"]
+                and not cd["perdidas_caja"] and not cd["sobrantes_caja"]
+            ):
                 return None
             return {
                 "fecha": date(y, m, 1).isoformat(),
@@ -223,6 +297,8 @@ class InventarioMesView(APIView):
                 "total_subtotal": v["total_subtotal"],
                 "total_devoluciones": dv["total_devoluciones"],
                 "productos_devueltos": dv["productos_devueltos"],
+                "perdidas_caja": cd["perdidas_caja"],
+                "sobrantes_caja": cd["sobrantes_caja"],
             }
 
         if request.query_params.get("month") and request.query_params.get("year"):
@@ -274,6 +350,10 @@ class ResumenVentasMensualView(APIView):
             company.id, f"devoluciones:{year}-{month:02d}",
             lambda: _devoluciones_ventana(company, *month_bounds(year, month)),
         )
+        cd = cached_report(
+            company.id, f"caja_diferencias:{year}-{month:02d}",
+            lambda: _caja_diferencias_ventana(company, *month_bounds(year, month)),
+        )
         total_ventas = v["total_subtotal"]
         valor_al_por_mayor = v["total_valor_mayor_und"]
         costos_fijos_cubiertos = v["total_valor_con_CF"]
@@ -298,9 +378,12 @@ class ResumenVentasMensualView(APIView):
                 "valor_al_por_mayor": valor_al_por_mayor,
                 "total_ventas": total_ventas,
                 "total_devoluciones": total_devoluciones,
+                "costo_devuelto": costo_devuelto,
                 "productos_devueltos": dv["productos_devueltos"],
                 "total_ventas_netas": total_ventas - total_devoluciones,
                 "ganancia_neta": ganancia_neta,
+                "perdidas_caja": cd["perdidas_caja"],
+                "sobrantes_caja": cd["sobrantes_caja"],
             },
             "ganancia_por_consignacion": ganancia_desglosada,
         }, status=status.HTTP_200_OK)
@@ -343,9 +426,18 @@ class InventarioProductos(APIView):
             total_costos_fijos=Sum('subtotal_costos'),
         )
 
-        total_consignacion = ProductModel.objects.filter(
+        # La mercancía en consignación no lleva cantidad/stock fijo (se exhibe
+        # y se repone según venga del tercero), así que no hay un "valor de lo
+        # que hay" como con el stock propio. Lo útil acá es el costo de
+        # surtir al menos 1 unidad de cada producto en consignación que se
+        # maneja — para saber cuánta plata hace falta si se quiere ir a traer
+        # mercancía nueva.
+        consignacion_agg = ProductModel.objects.filter(
             tienda=owner_company, disponible=True, es_consignacion=True,
-        ).count()
+        ).aggregate(
+            total_productos=Count('id'),
+            costo_surtido=Sum('valor_mayor'),
+        )
 
         return Response({
             "total_unidades_disponibles": totals["total_unidades"] or 0,
@@ -353,7 +445,8 @@ class InventarioProductos(APIView):
             "total_precio_venta": totals["total_precio_venta"] or 0,
             "total_costos_fijos": totals["total_costos_fijos"] or 0,
             "consignacion": {
-                "total_productos": total_consignacion,
+                "total_productos": consignacion_agg["total_productos"] or 0,
+                "costo_surtido": consignacion_agg["costo_surtido"] or 0,
             },
         })
 

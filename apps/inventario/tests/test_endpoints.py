@@ -10,7 +10,7 @@ from rest_framework.test import APIClient
 
 from apps.base.models import TipoUsuario
 from apps.base.tests.factories import make_company, make_product, make_user
-from apps.shoppingcart.models import Factura, FacturaDetalle
+from apps.shoppingcart.models import CajaModel, Factura, FacturaDetalle
 
 
 def make_venta(company, creador, producto, cantidad, cuando=None, descuento=0, costo_mayorista=0):
@@ -56,6 +56,19 @@ def make_devolucion(company, creador, factura_detalle, cantidad, cuando=None):
         Devolucion.objects.filter(pk=dev.pk).update(creado_en=cuando)
         DevolucionDetalle.objects.filter(pk=det.pk).update(creado_en=cuando)
     return dev
+
+
+def make_caja_cerrada(company, creador, diferencia, cuando=None):
+    """Caja ya cerrada con una diferencia dada (negativa = faltante, positiva
+    = sobrante). `cuando` fuerza `cerrada_en` — el reporte agrupa por la
+    fecha de CIERRE, no la de apertura."""
+    caja = CajaModel.objects.create(
+        monto_apertura=Decimal("0"), monto_cierre_declarado=Decimal("0"),
+        monto_cierre_esperado=Decimal(str(-diferencia)), diferencia=Decimal(str(diferencia)),
+        cerrada_en=cuando or timezone.now(), cerrada_por=creador,
+        tienda=company, creado_por=creador,
+    )
+    return caja
 
 
 class InventarioDiarioTest(TestCase):
@@ -194,6 +207,36 @@ class InventarioResumenYMensualTest(TestCase):
         self.assertEqual(Decimal(str(desglose["consignacion"]["total_ventas"])), Decimal("900"))
         self.assertEqual(Decimal(str(desglose["consignacion"]["ganancia"])), Decimal("400"))
 
+    def test_ganancia_por_consignacion_descuenta_las_devoluciones_de_cada_lado(self):
+        # Propio: vende 2 a $1000 (costo 600), devuelve 1 -> se pierde su
+        # margen completo (400): ganancia bruta 800 -> ajustada 400.
+        factura_propio = make_venta(self.company, self.creador, self.prod, 2)
+        detalle_propio = FacturaDetalle.objects.get(factura=factura_propio)
+        make_devolucion(self.company, self.creador, detalle_propio, 1)
+
+        # Consignación: vende 1 a $900 (costo 500), se devuelve completa. El
+        # costo (lo que se le debe al tercero) no se resta al devolver -ver
+        # docstring de _ganancia_por_consignacion-, así que queda en negativo:
+        # (900-900) - (500-0) = -500.
+        ajeno = make_product(
+            self.company, self.creador, nombre="De Un Tercero",
+            valor="900", valor_mayor="500", es_consignacion=True,
+        )
+        factura_ajeno = make_venta(self.company, self.creador, ajeno, 1)
+        detalle_ajeno = FacturaDetalle.objects.get(factura=factura_ajeno)
+        make_devolucion(self.company, self.creador, detalle_ajeno, 1)
+
+        hoy = date.today()
+        r = self.client.get(f"/inventario/resumen/?month={hoy.month}&year={hoy.year}")
+        self.assertEqual(r.status_code, 200, r.data)
+        desglose = r.data["ganancia_por_consignacion"]
+
+        self.assertEqual(Decimal(str(desglose["propio"]["total_devuelto"])), Decimal("1000"))
+        self.assertEqual(Decimal(str(desglose["propio"]["ganancia"])), Decimal("400"))
+
+        self.assertEqual(Decimal(str(desglose["consignacion"]["total_devuelto"])), Decimal("900"))
+        self.assertEqual(Decimal(str(desglose["consignacion"]["ganancia"])), Decimal("-500"))
+
     def test_devolucion_aparece_en_su_propia_fecha_no_la_de_la_venta(self):
         factura = make_venta(self.company, self.creador, self.prod, 3)
         detalle = FacturaDetalle.objects.get(factura=factura)
@@ -240,6 +283,9 @@ class InventarioResumenYMensualTest(TestCase):
         self.assertEqual(Decimal(str(resumen["valor_al_por_mayor"])), Decimal("1800"))
         self.assertEqual(Decimal(str(resumen["total_devoluciones"])), Decimal("1000"))
         self.assertEqual(Decimal(str(resumen["total_ventas_netas"])), Decimal("2000"))
+        # Costo de la unidad devuelta (600), expuesto para que el frontend
+        # pueda mostrar el ajuste en vez de dejarlo escondido.
+        self.assertEqual(Decimal(str(resumen["costo_devuelto"])), Decimal("600"))
         # Sin la devolución la ganancia sería 3000-1800=1200; al devolver 1
         # unidad se pierde exactamente su margen (1000-600=400) -> 800.
         self.assertEqual(Decimal(str(resumen["ganancia_neta"])), Decimal("800"))
@@ -250,6 +296,40 @@ class InventarioResumenYMensualTest(TestCase):
         r = self.client.get(f"/inventario/resumen/?month={hoy.month}&year={hoy.year}")
         resumen = r.data["resumen"]
         self.assertEqual(Decimal(str(resumen["ganancia_neta"])), Decimal("800"))  # 2000-1200
+
+    def test_perdida_de_caja_aparece_en_el_resumen_del_mes(self):
+        hoy = date.today()
+        make_caja_cerrada(self.company, self.creador, Decimal("-5000"))
+        r = self.client.get(f"/inventario/resumen/?month={hoy.month}&year={hoy.year}")
+        resumen = r.data["resumen"]
+        self.assertEqual(Decimal(str(resumen["perdidas_caja"])), Decimal("5000"))
+        self.assertEqual(Decimal(str(resumen["sobrantes_caja"])), Decimal("0"))
+
+    def test_sobrante_de_caja_aparece_en_el_resumen_del_mes(self):
+        hoy = date.today()
+        make_caja_cerrada(self.company, self.creador, Decimal("3000"))
+        r = self.client.get(f"/inventario/resumen/?month={hoy.month}&year={hoy.year}")
+        resumen = r.data["resumen"]
+        self.assertEqual(Decimal(str(resumen["perdidas_caja"])), Decimal("0"))
+        self.assertEqual(Decimal(str(resumen["sobrantes_caja"])), Decimal("3000"))
+
+    def test_caja_cuenta_por_fecha_de_cierre_no_de_apertura(self):
+        hoy = date.today()
+        anterior_y, anterior_m = (
+            (hoy.year - 1, 12) if hoy.month == 1 else (hoy.year, hoy.month - 1)
+        )
+        cuando = timezone.make_aware(datetime(anterior_y, anterior_m, 20))
+        make_caja_cerrada(self.company, self.creador, Decimal("-1000"), cuando=cuando)
+
+        r_hoy = self.client.get(f"/inventario/resumen/?month={hoy.month}&year={hoy.year}")
+        self.assertEqual(Decimal(str(r_hoy.data["resumen"]["perdidas_caja"])), Decimal("0"))
+
+        r_mes_pasado = self.client.get(
+            f"/inventario/resumen/?month={anterior_m}&year={anterior_y}"
+        )
+        self.assertEqual(
+            Decimal(str(r_mes_pasado.data["resumen"]["perdidas_caja"])), Decimal("1000"),
+        )
 
     def test_mensual_lista_meses_con_ventas(self):
         make_venta(self.company, self.creador, self.prod, 2)
@@ -333,3 +413,28 @@ class InventarioProductosTest(TestCase):
         self.assertEqual(r.data["total_unidades_disponibles"], 10)
         self.assertEqual(Decimal(str(r.data["total_precio_venta"])), Decimal("1000"))
         self.assertEqual(r.data["consignacion"]["total_productos"], 1)
+        self.assertEqual(Decimal(str(r.data["consignacion"]["costo_surtido"])), Decimal("60"))
+
+    def test_costo_surtido_consignacion_suma_una_unidad_de_cada_producto(self):
+        # La consignación no lleva cantidad/stock -> el costo de surtir es el
+        # costo por unidad de cada producto (no se multiplica por stock).
+        make_product(self.company, self.creador, nombre="Tercero A",
+                     stock=0, valor="100", valor_mayor="60", es_consignacion=True)
+        make_product(self.company, self.creador, nombre="Tercero B",
+                     stock=0, valor="200", valor_mayor="130", es_consignacion=True)
+
+        r = self.client.get("/inventario/productos/")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data["consignacion"]["total_productos"], 2)
+        self.assertEqual(Decimal(str(r.data["consignacion"]["costo_surtido"])), Decimal("190"))
+
+    def test_costo_surtido_consignacion_ignora_no_disponibles(self):
+        from apps.colletion.models import ProductModel
+        oculto = make_product(self.company, self.creador, nombre="Tercero Oculto",
+                              stock=0, valor="100", valor_mayor="60", es_consignacion=True)
+        ProductModel.objects.filter(pk=oculto.pk).update(disponible=False)
+
+        r = self.client.get("/inventario/productos/")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data["consignacion"]["total_productos"], 0)
+        self.assertEqual(Decimal(str(r.data["consignacion"]["costo_surtido"])), Decimal("0"))
