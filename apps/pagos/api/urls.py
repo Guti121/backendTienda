@@ -3,7 +3,7 @@ from django.urls import path
 from .views import (
     OAuthCallbackView, OAuthDesconectarView, OAuthIniciarView,
     PedidoCreateView, PedidoDetailView, PedidoEstadoPublicoView,
-    PedidoListView, PedidoWebhookView,
+    PedidoListView, PedidoResolverStockView, PedidoWebhookView,
 )
 
 urlpatterns = [
@@ -15,4 +15,5 @@ urlpatterns = [
     path('estado/<str:referencia>/', PedidoEstadoPublicoView.as_view(), name='pedido-estado-publico'),
     path('', PedidoListView.as_view(), name='pedido-list'),
     path('<int:pk>/', PedidoDetailView.as_view(), name='pedido-detail'),
+    path('<int:pk>/resolver-stock/', PedidoResolverStockView.as_view(), name='pedido-resolver-stock'),
 ]

@@ -45,6 +45,16 @@ class PedidoModel(BaseModel):
 
     pagado_en = models.DateTimeField(null=True, blank=True)
 
+    # Se llena al confirmarse el pago (ver crear_factura_desde_pedido en
+    # apps/pagos/api/views.py), con la misma lógica de venta presencial —
+    # así el pedido se ve igual que una venta en "Ver facturas" e Inventario.
+    # OneToOne además de la guarda por `estado`: nunca dos pedidos con la
+    # misma factura.
+    factura = models.OneToOneField(
+        "shoppingcart.Factura", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="pedido",
+    )
+
     class Meta:
         indexes = [models.Index(fields=['tienda', 'estado', 'creado_en'])]
 

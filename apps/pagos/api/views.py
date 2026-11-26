@@ -24,7 +24,9 @@ from Tienda_Virtual.globalFunctions import company_owner
 from apps.base.api.fields import redondear_pesos
 from apps.base.api.user.viewsPermissions import IsWorkerOrCreator, isCreator
 from apps.colletion.models import DescuentoProducto, ProductModel, TallaModel
+from apps.colletion.stock import descontar_stock
 from apps.myStore.models import Company
+from apps.shoppingcart.models import Factura, FacturaDetalle
 
 from .. import mercadopago
 from ..mercadopago import MercadoPagoError
@@ -242,6 +244,50 @@ class PedidoCreateView(CreateAPIView):
         }, status=status.HTTP_201_CREATED)
 
 
+def crear_factura_desde_pedido(pedido, claves_sin_stock=frozenset()):
+    """Crea la Factura + FacturaDetalle de un pedido ya pagado, con la misma
+    lógica de snapshot que una venta presencial: `FacturaDetalle.save()`
+    congela nombre/costo del producto al momento de CREARSE la línea — acá
+    ese momento es la confirmación del pago, no la creación del pedido.
+
+    Sin caja (los pedidos no tienen turno de caja detrás) y con método de
+    pago 'mercadopago', para que caja y los reportes lo traten como un medio
+    no efectivo, igual que datáfono o transferencia. Los montos ya están
+    calculados y cobrados (PedidoDetalleModel/pedido.subtotal/.total) — no
+    se recalcula nada, solo se copian.
+
+    `claves_sin_stock`: set de (producto_id, talla_id) para las que el
+    webhook NO pudo descontar stock (no alcanzaba). Esas líneas se facturan
+    igual (el cliente pagó) pero quedan con `stock_descontado=False`, para
+    que una devolución posterior no reponga una unidad que nunca salió del
+    inventario.
+    """
+    factura = Factura.objects.create(
+        subtotal=pedido.subtotal,
+        total=pedido.total,
+        descuento_porcentaje=Decimal("0"),
+        metodo_pago="mercadopago",
+        caja=None,
+        tienda=pedido.tienda,
+        creado_por=pedido.tienda.creator_user,
+    )
+    for detalle in pedido.detalles.all():
+        clave = (detalle.producto_id, detalle.talla_id)
+        FacturaDetalle.objects.create(
+            factura=factura,
+            producto=detalle.producto,
+            talla=detalle.talla,
+            cantidad=detalle.cantidad,
+            subtotal=detalle.subtotal,
+            descuento_porcentaje=detalle.descuento_porcentaje,
+            stock_descontado=clave not in claves_sin_stock,
+            tienda=pedido.tienda,
+            creado_por=pedido.tienda.creator_user,
+        )
+    pedido.factura = factura
+    return factura
+
+
 class PedidoWebhookView(APIView):
     """Confirmación de Mercado Pago. El propio aviso no trae el estado real
     del pago (ni a qué tienda pertenece) — `?referencia=` en la URL (ver
@@ -349,17 +395,20 @@ class PedidoWebhookView(APIView):
                         .filter(id__in=talla_ids, tienda=pedido.tienda)
                 }
                 faltante = False
+                claves_sin_stock = set()  # (producto_id, talla_id) que no se pudo descontar
                 productos_a_recalcular = set()
                 productos_sin_talla_tocados = []
                 for (producto_id, talla_id), cantidad in cantidades.items():
                     producto = productos.get(producto_id)
                     if producto is None:
                         faltante = True
+                        claves_sin_stock.add((producto_id, talla_id))
                         continue
                     if talla_id:
                         talla = tallas.get(talla_id)
                         if talla is None or talla.unidades_disponibles < cantidad:
                             faltante = True
+                            claves_sin_stock.add((producto_id, talla_id))
                             continue
                         talla.unidades_disponibles -= cantidad
                         productos_a_recalcular.add(producto_id)
@@ -369,6 +418,7 @@ class PedidoWebhookView(APIView):
                     else:
                         if producto.unidades_disponibles < cantidad:
                             faltante = True
+                            claves_sin_stock.add((producto_id, talla_id))
                             continue
                         producto.unidades_disponibles -= cantidad
                         if producto.unidades_disponibles == 0:
@@ -385,6 +435,12 @@ class PedidoWebhookView(APIView):
                 for producto_id in productos_a_recalcular:
                     productos[producto_id].recalcular_stock()
                 pedido.requiere_revision_stock = faltante
+
+                # Se factura con TODAS las líneas aunque haya faltado stock
+                # (requiere_revision_stock=True): el cliente pagó esos
+                # productos, la factura debe reflejar el cobro real — el
+                # problema de stock ya quedó señalizado aparte.
+                crear_factura_desde_pedido(pedido, claves_sin_stock)
             else:
                 pedido.estado = "fallido"
 
@@ -431,6 +487,85 @@ class PedidoDetailView(RetrieveAPIView):
         company = company_owner(self.request.user)
         return (PedidoModel.objects.filter(tienda=company)
                 .prefetch_related('detalles__producto'))
+
+
+class PedidoResolverStockView(APIView):
+    """POST /pagos/<pk>/resolver-stock/ {"accion": "conseguida"|"reembolsada"}
+    — resuelve a mano un pedido que quedó con `requiere_revision_stock=True`.
+
+    'conseguida': SÍ se entrega el producto (se consiguió de otra forma) ->
+    descuenta stock real de las líneas que habían quedado sin descontar; si
+    a alguna todavía no le alcanza, no se hace nada y se avisa cuál falta.
+    Una vez descontado, esa línea vuelve a ser devolvible normal.
+
+    'reembolsada': NO se entrega nada, se reembolsó el pago por fuera (en
+    Mercado Pago) -> la factura queda anulada: no cuenta en Inventario ni
+    se puede devolver (no hay nada físico que devolver)."""
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated, IsWorkerOrCreator]
+
+    ACCIONES_VALIDAS = {"conseguida", "reembolsada"}
+
+    def post(self, request, pk):
+        company = company_owner(request.user)
+        pedido = get_object_or_404(PedidoModel, pk=pk, tienda=company)
+        accion = request.data.get("accion")
+        if accion not in self.ACCIONES_VALIDAS:
+            return Response(
+                {"error": "accion debe ser 'conseguida' o 'reembolsada'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not pedido.requiere_revision_stock:
+            return Response(
+                {"error": "Este pedido no tiene ninguna alerta de stock pendiente."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            pedido = PedidoModel.objects.select_for_update().get(pk=pedido.pk)
+            if accion == "reembolsada":
+                # .save() (no .update()): así dispara el post_save que
+                # invalida la caché de los reportes de Inventario (ver
+                # apps/shoppingcart/signals.py) — un .update() de queryset
+                # no dispara señales.
+                factura = Factura.objects.select_for_update().get(pk=pedido.factura_id)
+                factura.anulada = True
+                factura.save(update_fields=["anulada"])
+            else:
+                detalles = list(
+                    FacturaDetalle.objects.select_for_update()
+                    .select_related("producto", "talla")
+                    .filter(factura_id=pedido.factura_id, stock_descontado=False)
+                )
+                # Se valida TODO primero (sin descontar nada todavía) para no
+                # dejar unas líneas descontadas y otras no si alguna falla a
+                # mitad de camino — un `return` acá adentro no revierte las
+                # filas ya tocadas, por eso la validación va separada.
+                for fd in detalles:
+                    if fd.producto_id is None:
+                        return Response({
+                            "error": f"'{fd.nombre_producto}' ya no existe en el catálogo — no se puede marcar como conseguido.",
+                        }, status=status.HTTP_400_BAD_REQUEST)
+                    disponible = (
+                        fd.talla.unidades_disponibles if fd.talla_id
+                        else fd.producto.unidades_disponibles
+                    )
+                    sin_control_de_stock = fd.talla_id is None and fd.producto.es_consignacion
+                    if not sin_control_de_stock and disponible < fd.cantidad:
+                        return Response({
+                            "error": f"No hay stock suficiente de '{fd.nombre_producto}' para marcarlo como conseguido.",
+                        }, status=status.HTTP_400_BAD_REQUEST)
+
+                for fd in detalles:
+                    descontar_stock(fd.producto, fd.talla, fd.cantidad)
+                    fd.stock_descontado = True
+                FacturaDetalle.objects.bulk_update(detalles, ["stock_descontado"])
+
+            pedido.requiere_revision_stock = False
+            pedido.save(update_fields=["requiere_revision_stock"])
+
+        pedido.refresh_from_db()
+        return Response(PedidoDetailSerializer(pedido).data)
 
 
 def _code_challenge(code_verifier: str) -> str:

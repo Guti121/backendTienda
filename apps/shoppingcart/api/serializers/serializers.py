@@ -27,7 +27,7 @@ class FacturaListSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Factura
-        fields = ['id', 'fecha','total_cop','descuento_porcentaje','metodo_pago']
+        fields = ['id', 'fecha','total_cop','descuento_porcentaje','metodo_pago','anulada']
 
 
     def get_total_cop (self, obj):
@@ -70,7 +70,7 @@ class FacturaSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Factura
-        fields = ['id', 'fecha','tienda_nombre','tienda_nit','creado_por_full_name', 'subtotal_cop', 'total_cop', 'descuento_porcentaje', 'metodo_pago', 'detalles', 'devoluciones']
+        fields = ['id', 'fecha','tienda_nombre','tienda_nit','creado_por_full_name', 'subtotal_cop', 'total_cop', 'descuento_porcentaje', 'metodo_pago', 'anulada', 'detalles', 'devoluciones']
 
 
     def get_subtotal_cop(self, obj):

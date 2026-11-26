@@ -172,6 +172,22 @@ class DevolucionCajaTest(DevolucionBaseTest):
         self.assertEqual(r2.status_code, 400, r2.data)
         self.assertFalse(MovimientoCajaModel.objects.exists())
 
+    def test_reembolso_mayor_a_lo_disponible_en_caja_400(self):
+        # La venta fue por datáfono (no suma al esperado en caja), así que no
+        # hay efectivo real para devolver ese monto.
+        r = self._venta(
+            [{"producto": self.producto.id, "cantidad": 2}], metodo_pago="datafono",
+        )
+        detalle = FacturaDetalle.objects.get()
+        r2 = self._devolver(
+            r.data["factura_id"], [{"factura_detalle": detalle.id, "cantidad": 1}],
+            reembolsar_efectivo=True,
+        )
+        self.assertEqual(r2.status_code, 400, r2.data)
+        self.assertEqual(str(r2.data["error"]["disponible_en_caja"]), "0")
+        self.assertFalse(MovimientoCajaModel.objects.exists())
+        self.assertFalse(Devolucion.objects.exists())  # todo o nada, no queda a medias
+
     def test_sin_pedir_reembolso_no_crea_movimiento(self):
         r = self._venta([{"producto": self.producto.id, "cantidad": 2}])
         detalle = FacturaDetalle.objects.get()

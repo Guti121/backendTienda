@@ -8,6 +8,7 @@ from rest_framework import serializers
 from Tienda_Virtual.globalFunctions import company_owner
 from Tienda_Virtual.dateutils import day_bounds, month_bounds
 from apps.shoppingcart.models import CajaModel, Devolucion, DevolucionDetalle, Factura, FacturaDetalle, MovimientoCajaModel
+from apps.shoppingcart.api.views_caja import _resumen_caja
 from apps.base.api.fields import redondear_pesos
 from apps.base.api.user.viewsPermissions import IsAdminOrCreator, IsWorkerOrCreator, isCreator
 from apps.colletion.models import ProductModel, TallaModel
@@ -249,14 +250,19 @@ class FacturasListView(ListAPIView):
         queryset = self.get_queryset()
         serializer = self.get_serializer(queryset, many=True)
 
+        # Las anuladas (se reembolsó sin entregar nada, ver
+        # PedidoResolverStockView) se siguen viendo en la lista de abajo con
+        # su etiqueta — pero no cuentan en el resumen de "cuánto se vendió".
+        queryset_resumen = queryset.exclude(anulada=True)
+
         # Nº de facturas y suma de 'total' se calculan SIN join (si se pusiera
         # Sum('detalles__cantidad') en el mismo aggregate, el join inflaría el
         # total repitiendo cada factura por cada detalle).
-        resumen = queryset.aggregate(
+        resumen = queryset_resumen.aggregate(
             numero=Count('id'),
             total=Coalesce(Sum('total'), Decimal('0.00')),
         )
-        total_cantidad = queryset.aggregate(
+        total_cantidad = queryset_resumen.aggregate(
             c=Coalesce(Sum('detalles__cantidad'), 0)
         )['c']
 
@@ -309,7 +315,12 @@ class FacturaDestroyView(DestroyAPIView):
             a_reponer_talla = defaultdict(int)
             for producto_id, talla_id, cantidad in (
                 FacturaDetalle.objects
-                .filter(factura=instance, tienda=company)
+                # stock_descontado=False: nunca se descontó nada de esa línea
+                # (pedido en línea sin stock al confirmar) — no hay nada que
+                # reponer. En la práctica esto ya no debería darse acá (ver el
+                # bloqueo en delete() de arriba), pero queda como segunda
+                # capa, igual que en DevolucionCreateView.
+                .filter(factura=instance, tienda=company, stock_descontado=True)
                 .values_list('producto_id', 'talla_id', 'cantidad')
             ):
                 if talla_id is not None:
@@ -359,6 +370,18 @@ class FacturaDestroyView(DestroyAPIView):
         if instance.devoluciones.exists():
             return Response(
                 {"error": "Esta factura tiene devoluciones registradas; no se puede eliminar completa."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        if hasattr(instance, 'pedido'):
+            # Viene de un pedido en línea (apps.pagos): eliminarla dejaría al
+            # pedido con un "factura" nulo pero sin ningún aviso (parece
+            # pagado sin nada detrás), y repondría stock de líneas que quizás
+            # nunca se descontaron (ver FacturaDetalle.stock_descontado). Acá
+            # ya existen los caminos correctos: "Devolver" (repone bien, ya
+            # respeta stock_descontado) o resolver el pedido como
+            # "reembolsada" (la anula sin tocar stock).
+            return Response(
+                {"error": "Esta factura viene de un pedido en línea — usá 'Devolver', o resolvé el pedido como reembolsado desde Pedidos. No se puede eliminar directamente."},
                 status=status.HTTP_409_CONFLICT,
             )
         self.perform_destroy(instance)  # Llama a perform_destroy
@@ -423,6 +446,11 @@ class DevolucionCreateView(CreateAPIView):
                     {"error": "Alguna línea no pertenece a esta factura."}
                 )
 
+            if factura.anulada:
+                raise serializers.ValidationError({
+                    "error": "Esta factura fue anulada (se reembolsó sin entregar el producto) — no hay nada que devolver.",
+                })
+
             a_reponer_producto = defaultdict(int)
             a_reponer_talla = defaultdict(int)
             lineas_a_crear = []  # (factura_detalle, cantidad, subtotal)
@@ -430,6 +458,10 @@ class DevolucionCreateView(CreateAPIView):
 
             for detalle_id, cantidad in cantidades_por_detalle.items():
                 fd = detalles_factura[detalle_id]
+                if not fd.stock_descontado:
+                    raise serializers.ValidationError({
+                        "error": f"‘{fd.nombre_producto}’ viene de un pedido con un problema de stock sin resolver — resuélvelo desde Pedidos antes de poder devolverlo.",
+                    })
                 ya_devuelto = fd.devoluciones.aggregate(
                     t=Coalesce(Sum('cantidad'), 0)
                 )['t']
@@ -446,7 +478,13 @@ class DevolucionCreateView(CreateAPIView):
 
                 # La consignación nunca se descontó al vender (ver
                 # FacturasCreateView): tampoco hay nada que reponerle acá.
+                # Tampoco si esta línea viene de un pedido en línea cuyo stock
+                # ya no alcanzaba al confirmarse el pago (stock_descontado=
+                # False, ver crear_factura_desde_pedido): no se descontó
+                # nada, así que reponer sumaría una unidad fantasma.
                 if fd.producto_id and fd.producto.es_consignacion:
+                    continue
+                if not fd.stock_descontado:
                     continue
                 if fd.talla_id is not None:
                     a_reponer_talla[fd.talla_id] += cantidad
@@ -455,12 +493,18 @@ class DevolucionCreateView(CreateAPIView):
 
             movimiento = None
             if data['reembolsar_efectivo']:
-                caja = CajaModel.objects.filter(
+                caja = CajaModel.objects.select_for_update().filter(
                     tienda=company, cerrada_en__isnull=True
                 ).first()
                 if not caja:
                     raise serializers.ValidationError({
                         "error": "No hay una caja abierta para registrar el reembolso.",
+                    })
+                disponible = _resumen_caja(caja)['esperado_en_caja']
+                if total > disponible:
+                    raise serializers.ValidationError({
+                        "error": "No hay suficiente efectivo en caja para este reembolso.",
+                        "disponible_en_caja": disponible,
                     })
                 movimiento = MovimientoCajaModel.objects.create(
                     caja=caja, tipo='retiro', monto=total,

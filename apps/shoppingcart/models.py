@@ -61,6 +61,9 @@ class Factura(BaseModel):
         ("transferencia", "Transferencia"),
         ("sistecredito", "Sistecredito"),
         ("adi", "Adi"),
+        # Generado por el sistema al confirmarse un pago en línea (pedido vía
+        # Mercado Pago) — nunca se elige a mano al facturar presencial.
+        ("mercadopago", "Pago en línea"),
     ]
     metodo_pago = models.CharField(
         max_length=20, choices=METODO_PAGO_CHOICES, default="efectivo",
@@ -72,6 +75,11 @@ class Factura(BaseModel):
         "shoppingcart.CajaModel", related_name="facturas",
         null=True, blank=True, on_delete=models.PROTECT,
     )
+    # Se cobró pero no se entregó nada y se reembolsó por fuera (ver
+    # PedidoResolverStockView, acción "reembolsada") — no cuenta en
+    # Inventario/Ganancia neta ni se puede devolver. No es lo mismo que una
+    # Devolucion: ahí sí hubo mercancía entregada y luego regresada.
+    anulada = models.BooleanField(default=False)
 
     def __str__(self):
         return f'Factura {self.id} {self.fecha} '
@@ -100,6 +108,15 @@ class FacturaDetalle(BaseModel):
         max_digits=5, decimal_places=2, default=Decimal("0"),
         validators=[MinValueValidator(0), MaxValueValidator(100)],
     )
+    # True si esta línea SÍ descontó stock real al crearse (siempre el caso
+    # en venta presencial — FacturasCreateView nunca factura sin stock).
+    # False solo puede pasar en una factura generada desde un pedido en
+    # línea cuyo stock ya no alcanzaba al confirmarse el pago
+    # (ver crear_factura_desde_pedido en apps/pagos/api/views.py): ahí se
+    # factura igual porque el cliente ya pagó, pero no hay nada que
+    # descontar. Una devolución de una línea con esto en False NO debe
+    # reponer stock — sumaría una unidad que nunca salió del inventario.
+    stock_descontado = models.BooleanField(default=True)
 
     class Meta:
         # Los reportes de inventario agregan por (tienda, rango de creado_en).

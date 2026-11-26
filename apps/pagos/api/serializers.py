@@ -32,17 +32,26 @@ class PedidoDetalleSerializer(serializers.ModelSerializer):
 
 
 class PedidoListSerializer(serializers.ModelSerializer):
+    # El pedido en sí sigue "pagado" (el cliente sí pagó) — lo que cambia es
+    # la factura, que queda anulada al reembolsar sin entregar nada (ver
+    # PedidoResolverStockView). Expuesto acá para que la lista de Pedidos lo
+    # muestre sin tener que entrar al detalle de la factura.
+    factura_anulada = serializers.BooleanField(source='factura.anulada', default=False, read_only=True)
+
     class Meta:
         model = PedidoModel
         fields = ['id', 'estado', 'cliente_nombre', 'cliente_telefono',
-                  'total', 'requiere_revision_stock', 'creado_en', 'pagado_en']
+                  'total', 'requiere_revision_stock', 'creado_en', 'pagado_en',
+                  'factura', 'factura_anulada']
 
 
 class PedidoDetailSerializer(serializers.ModelSerializer):
     detalles = PedidoDetalleSerializer(many=True, read_only=True)
+    factura_anulada = serializers.BooleanField(source='factura.anulada', default=False, read_only=True)
 
     class Meta:
         model = PedidoModel
         fields = ['id', 'estado', 'cliente_nombre', 'cliente_telefono',
                   'cliente_email', 'cliente_direccion', 'subtotal', 'total',
-                  'requiere_revision_stock', 'creado_en', 'pagado_en', 'detalles']
+                  'requiere_revision_stock', 'creado_en', 'pagado_en', 'detalles',
+                  'factura', 'factura_anulada']
