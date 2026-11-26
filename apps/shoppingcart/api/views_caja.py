@@ -11,6 +11,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.authentication import JWTAuthentication
 
+from Tienda_Virtual.dateutils import month_bounds
 from Tienda_Virtual.globalFunctions import company_owner
 from apps.base.api.user.viewsPermissions import IsAdminOrCreator, IsWorkerOrCreator
 from apps.myStore.models import Company
@@ -153,24 +154,57 @@ class MovimientoCajaCreateView(CreateAPIView):
 
     def create(self, request, *args, **kwargs):
         company = company_owner(request.user)
-        caja = CajaModel.objects.filter(tienda=company, cerrada_en__isnull=True).first()
-        if not caja:
-            return Response({"error": "No hay una caja abierta."}, status=status.HTTP_404_NOT_FOUND)
-
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        serializer.save(caja=caja, tienda=company, creado_por=request.user)
+
+        with transaction.atomic():
+            # select_for_update serializa dos retiros concurrentes de la
+            # misma caja — si no, los dos podrían leer el mismo "esperado" y
+            # pasarse del efectivo real disponible.
+            caja = (
+                CajaModel.objects.select_for_update()
+                .filter(tienda=company, cerrada_en__isnull=True)
+                .first()
+            )
+            if not caja:
+                return Response({"error": "No hay una caja abierta."}, status=status.HTTP_404_NOT_FOUND)
+
+            if serializer.validated_data['tipo'] == 'retiro':
+                disponible = _resumen_caja(caja)['esperado_en_caja']
+                monto = serializer.validated_data['monto']
+                if monto > disponible:
+                    return Response({
+                        "error": "No hay suficiente efectivo en caja para ese retiro.",
+                        "disponible_en_caja": disponible,
+                    }, status=status.HTTP_400_BAD_REQUEST)
+
+            serializer.save(caja=caja, tienda=company, creado_por=request.user)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
 class CajaHistorialListView(ListAPIView):
+    """GET /facturas/caja/historial/?month=&year= — filtra por el MES en que
+    se CERRÓ cada caja (no el de apertura: un turno puede abrirse un día y
+    cerrarse al siguiente). Sin parámetros, usa el mes actual — mismo
+    criterio que `FacturasListView`."""
     serializer_class = CajaSerializer
     authentication_classes = [JWTAuthentication]
     permission_classes = [IsAuthenticated, IsAdminOrCreator]
 
     def get_queryset(self):
         company = company_owner(self.request.user)
-        return (
-            CajaModel.objects.filter(tienda=company, cerrada_en__isnull=False)
-            .order_by('-creado_en')
-        )
+        queryset = CajaModel.objects.filter(tienda=company, cerrada_en__isnull=False)
+
+        month = self.request.query_params.get('month')
+        year = self.request.query_params.get('year')
+        if month and year:
+            try:
+                inicio, fin = month_bounds(int(year), int(month))
+            except (ValueError, TypeError):
+                return queryset.none()
+        else:
+            hoy = timezone.localtime(timezone.now())
+            inicio, fin = month_bounds(hoy.year, hoy.month)
+
+        queryset = queryset.filter(cerrada_en__gte=inicio, cerrada_en__lt=fin)
+        return queryset.order_by('-cerrada_en')

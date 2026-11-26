@@ -1,6 +1,8 @@
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.base.models import TipoUsuario
@@ -91,6 +93,38 @@ class MovimientoCajaTest(TestCase):
         )
         self.assertEqual(r.status_code, 400, r.data)
 
+    def test_no_se_puede_retirar_mas_de_lo_que_hay_en_caja(self):
+        make_caja(self.company, self.creador, "10000")
+        r = self.client.post(
+            "/facturas/caja/movimiento/",
+            {"tipo": "retiro", "monto": "10001", "motivo": "x"}, format="json",
+        )
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertEqual(Decimal(str(r.data["disponible_en_caja"])), Decimal("10000"))
+        # No se creó ningún movimiento.
+        from apps.shoppingcart.models import MovimientoCajaModel
+        self.assertFalse(MovimientoCajaModel.objects.exists())
+
+    def test_se_puede_retirar_exactamente_lo_que_hay(self):
+        make_caja(self.company, self.creador, "10000")
+        r = self.client.post(
+            "/facturas/caja/movimiento/",
+            {"tipo": "retiro", "monto": "10000", "motivo": "x"}, format="json",
+        )
+        self.assertEqual(r.status_code, 201, r.data)
+
+    def test_los_ingresos_amplian_lo_que_se_puede_retirar(self):
+        make_caja(self.company, self.creador, "1000")
+        self.client.post(
+            "/facturas/caja/movimiento/",
+            {"tipo": "ingreso", "monto": "5000", "motivo": "x"}, format="json",
+        )
+        r = self.client.post(
+            "/facturas/caja/movimiento/",
+            {"tipo": "retiro", "monto": "6000", "motivo": "y"}, format="json",
+        )
+        self.assertEqual(r.status_code, 201, r.data)
+
 
 class CajaResumenYCerrarTest(TestCase):
     def setUp(self):
@@ -160,6 +194,84 @@ class CajaResumenYCerrarTest(TestCase):
             "/facturas/create/", {"detalles": [{"producto": p.id, "cantidad": 1}]}, format="json",
         )
         self.assertEqual(r.status_code, 400, r.data)
+
+
+class CajaHistorialFiltroTest(TestCase):
+    def setUp(self):
+        self.company, self.creador = make_company()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.creador)
+
+    def _caja_cerrada(self, cuando):
+        caja = make_caja(self.company, self.creador, "0")
+        caja.monto_cierre_declarado = Decimal("0")
+        caja.monto_cierre_esperado = Decimal("0")
+        caja.diferencia = Decimal("0")
+        caja.cerrada_en = cuando
+        caja.cerrada_por = self.creador
+        caja.save()
+        return caja
+
+    def test_filtra_por_el_mes_de_cierre_no_el_de_apertura(self):
+        # Se abre un mes y se cierra al siguiente -> debe contar para el mes
+        # del CIERRE.
+        caja = make_caja(self.company, self.creador, "0")
+        CajaModel.objects.filter(pk=caja.pk).update(
+            creado_en=timezone.make_aware(datetime(2026, 3, 31, 23, 0)),
+        )
+        caja.refresh_from_db()
+        caja.monto_cierre_declarado = Decimal("0")
+        caja.monto_cierre_esperado = Decimal("0")
+        caja.diferencia = Decimal("0")
+        caja.cerrada_en = timezone.make_aware(datetime(2026, 4, 1, 8, 0))
+        caja.cerrada_por = self.creador
+        caja.save()
+
+        r_apertura = self.client.get("/facturas/caja/historial/?month=3&year=2026")
+        self.assertEqual(r_apertura.data["results"], [])
+
+        r_cierre = self.client.get("/facturas/caja/historial/?month=4&year=2026")
+        self.assertEqual(len(r_cierre.data["results"]), 1)
+        self.assertEqual(r_cierre.data["results"][0]["id"], caja.id)
+
+    def test_sin_parametros_usa_el_mes_actual(self):
+        actual = self._caja_cerrada(timezone.now())
+        self._caja_cerrada(timezone.make_aware(datetime(2020, 1, 5, 10, 0)))
+
+        r = self.client.get("/facturas/caja/historial/")
+        ids = [c["id"] for c in r.data["results"]]
+        self.assertEqual(ids, [actual.id])
+
+    def test_ordena_por_cierre_mas_reciente_primero_dentro_del_mes(self):
+        hoy = timezone.localtime(timezone.now())
+        inicio_mes = hoy.replace(day=1, hour=8, minute=0, second=0, microsecond=0)
+        vieja = self._caja_cerrada(inicio_mes)
+        nueva = self._caja_cerrada(inicio_mes + timedelta(hours=5))
+
+        r = self.client.get("/facturas/caja/historial/")
+        ids = [c["id"] for c in r.data["results"]]
+        self.assertEqual(ids, [nueva.id, vieja.id])
+
+    def test_mes_invalido_no_revienta(self):
+        r = self.client.get("/facturas/caja/historial/?month=no-es-mes&year=2026")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(r.data["results"], [])
+
+    def test_viene_paginado(self):
+        hoy = timezone.localtime(timezone.now())
+        inicio_mes = hoy.replace(day=1, hour=1, minute=0, second=0, microsecond=0)
+        for i in range(12):
+            self._caja_cerrada(inicio_mes + timedelta(hours=i))
+
+        r = self.client.get("/facturas/caja/historial/")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(r.data["count"], 12)
+        self.assertEqual(len(r.data["results"]), 10)  # PAGE_SIZE del proyecto
+        self.assertIsNotNone(r.data["next"])
+
+        r2 = self.client.get(r.data["next"])
+        self.assertEqual(len(r2.data["results"]), 2)
+        self.assertIsNone(r2.data["next"])
 
 
 class CajaMultiTenantTest(TestCase):
