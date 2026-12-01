@@ -4,7 +4,7 @@ from django.utils import timezone
 from Tienda_Virtual.globalFunctions import company_owner
 from rest_framework import serializers
 from apps.base.api.fields import PesosField, redondear_pesos
-from ...models import Bar_codeModel, CategoryModel, ProductImage, ProductModel, TallaModel, TypeProductModel
+from ...models import Bar_codeModel, CategoryModel, DistribuidorModel, ProductImage, ProductModel, TallaModel, TypeProductModel
 
 
 def _descuento_vigente_de(obj):
@@ -70,6 +70,11 @@ class ProductModelSerializer(serializers.ModelSerializer):
     # parsear un string JSON además de un objeto nativo.
     tallas = serializers.JSONField(required=False, write_only=True, default=list)
     unidades_disponibles = serializers.IntegerField(required=False)
+    # Opcional — aplica igual a producto normal y de consignación (ver
+    # `es_consignacion` más abajo).
+    distribuidor = serializers.PrimaryKeyRelatedField(
+        queryset=DistribuidorModel.objects.all(), required=False, allow_null=True,
+    )
 
     class Meta:
         model = ProductModel
@@ -78,6 +83,7 @@ class ProductModelSerializer(serializers.ModelSerializer):
             'valor_mayor', 'valor_costos_fijos', 'valor',
             'unidades_disponibles', 'disponible', 'publicar',
             'numero_producto', 'imagenes', 'tallas', 'es_consignacion',
+            'distribuidor',
         ]
         # numero_producto se genera en el modelo; disponible/tienda/creado_por
         # los fija el servidor. El cliente no debe poder mandarlos.
@@ -143,6 +149,15 @@ class ProductModelSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"unidades_disponibles": "Las unidades disponibles deben ser mayores a 0."}
             )
+
+        distribuidor = data.get('distribuidor')
+        if distribuidor is not None:
+            request = self.context.get('request')
+            company = company_owner(request.user) if request else None
+            if company and distribuidor.tienda_id != company.id:
+                raise serializers.ValidationError(
+                    {"distribuidor": "Este distribuidor no pertenece a tu tienda."}
+                )
 
         return data
 
@@ -284,10 +299,18 @@ class ProductModelRetrieveProductCreatorSerializer(serializers.ModelSerializer):
     valor_con_descuento = serializers.SerializerMethodField()
     categoria = serializers.SerializerMethodField()
     tallas = TallaModelSerializer(many=True, read_only=True)
+    # Quién le trajo este producto a la tienda (si se eligió uno al darlo de
+    # alta) — solo lectura, se asigna vía `distribuidor` en ProductModelSerializer.
+    distribuidor_nombre = serializers.SerializerMethodField()
 
     class Meta:
         model = ProductModel
-        fields = ['id','nombre','imagenes','tipo_producto','categoria','detalles','valor','valor_mayor','valor_costos_fijos','unidades_disponibles','numero_producto','publicar','descuento_porcentaje','valor_con_descuento','tallas','es_consignacion']
+        fields = ['id','nombre','imagenes','tipo_producto','categoria','detalles','valor','valor_mayor','valor_costos_fijos','unidades_disponibles','numero_producto','publicar','descuento_porcentaje','valor_con_descuento','tallas','es_consignacion','distribuidor','distribuidor_nombre']
+
+    def get_distribuidor_nombre(self, obj):
+        if not obj.distribuidor_id:
+            return None
+        return f"{obj.distribuidor.nombre_vendedor} · {obj.distribuidor.nombre_empresa}"
 
     def get_descuento_porcentaje(self, obj):
         return _descuento_porcentaje_de(obj)
@@ -330,6 +353,11 @@ class ProductModelUpdateProductSerializer(serializers.ModelSerializer):
     valor = PesosField(max_digits=10, required=False)
     valor_mayor = PesosField(max_digits=10, required=False)
     valor_costos_fijos = PesosField(max_digits=10, required=False)
+    # Se puede cambiar o quitar (null / "") al editar — misma regla de tienda
+    # que en el alta (ProductModelSerializer.validate()).
+    distribuidor = serializers.PrimaryKeyRelatedField(
+        queryset=DistribuidorModel.objects.all(), required=False, allow_null=True,
+    )
 
     class Meta:
         model = ProductModel
@@ -341,8 +369,17 @@ class ProductModelUpdateProductSerializer(serializers.ModelSerializer):
             "valor",
             "unidades_disponibles",
             "publicar",
-            "imagenes"
+            "imagenes",
+            "distribuidor",
         ]
+
+    def validate_distribuidor(self, distribuidor):
+        if distribuidor is not None:
+            request = self.context.get('request')
+            company = company_owner(request.user) if request else None
+            if company and distribuidor.tienda_id != company.id:
+                raise serializers.ValidationError("Este distribuidor no pertenece a tu tienda.")
+        return distribuidor
 
   
 
@@ -407,5 +444,28 @@ class TypeProductModelDestroySerializer(serializers.ModelSerializer):
         # Realiza la validación de los campos requeridos
         if not data.get('id'):
             raise serializers.ValidationError("El campo 'id' es requerido.")
-        
+
         return data
+
+
+""".............Se realizan los serializadores para Distribuidor..........."""
+
+
+class DistribuidorModelSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = DistribuidorModel
+        fields = ['id', 'nombre_vendedor', 'nombre_empresa', 'celular', 'direccion', 'ciudad']
+        read_only_fields = ['id']
+
+    def validate(self, data):
+        if not data.get('nombre_vendedor'):
+            raise serializers.ValidationError({"nombre_vendedor": "El campo 'Nombre del vendedor' es requerido."})
+        if not data.get('nombre_empresa'):
+            raise serializers.ValidationError({"nombre_empresa": "El campo 'Nombre de la empresa' es requerido."})
+        return data
+
+
+class DistribuidorModelDestroySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = DistribuidorModel
+        fields = 'id'

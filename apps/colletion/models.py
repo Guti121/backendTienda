@@ -65,6 +65,19 @@ class TypeProductModel(BaseModel):
         return f"{self.id} , {self.tipo_producto}"
 
 
+class DistribuidorModel(BaseModel):
+    """Proveedor/distribuidor de mercancía — solo un respaldo propio de la
+    tienda (quién le vendió qué), no tiene relación con facturación ni con
+    terceros fuera del sistema. Un producto puede venir o no de uno (ver
+    `ProductModel.distribuidor`), tanto si es normal como de consignación."""
+    nombre_vendedor = models.CharField(max_length=150, blank=False)
+    nombre_empresa = models.CharField(max_length=150, blank=False)
+    celular = models.CharField(max_length=20, blank=True, default="")
+    direccion = models.CharField(max_length=255, blank=True, default="")
+    ciudad = models.CharField(max_length=100, blank=True, default="")
+
+    def __str__(self):
+        return f"{self.nombre_vendedor} · {self.nombre_empresa}"
 
 
 class ProductImage(BaseModel):
@@ -107,6 +120,12 @@ class ProductModel(BaseModel):
     # no se controla acá (se vende siempre, sin validar ni descontar
     # `unidades_disponibles`) y no cuenta en la valoración de "mi" inventario.
     es_consignacion = models.BooleanField(default=False)
+    # Opcional, aplica igual a producto normal y de consignación. SET_NULL:
+    # borrar el distribuidor no debe borrar los productos que trajo.
+    distribuidor = models.ForeignKey(
+        "colletion.DistribuidorModel", related_name="productos",
+        null=True, blank=True, on_delete=models.SET_NULL,
+    )
 
     class Meta:
         indexes = [

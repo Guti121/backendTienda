@@ -5,6 +5,7 @@ from apps.colletion.api.views.view_product import ProductCreateView,ProductDestr
 from apps.colletion.api.views.view_talla import TallaCreateView, TallaDestroyView, TallaUpdateStockView
 from apps.colletion.api.views.view_typeproduct import TypeProductCreateView,TypeProductDestroyAPIView, TypeProductFilterAdminAPIView, TypeProductListView
 from apps.colletion.api.views.view_category import CategoryCreateView, CategoryDestroyAPIView, CategoryFilterAdminAPIView, CategoryListView, CategoryUpdateAPIView
+from apps.colletion.api.views.view_distribuidor import DistribuidorCreateView, DistribuidorDestroyAPIView, DistribuidorListView
 
 urlpatterns=[
     
@@ -40,4 +41,8 @@ urlpatterns=[
     path('descuentos/list/', DescuentoProductoListView.as_view(), name='list descuentos producto'),
     path('descuentos/update/<int:pk>/', DescuentoProductoUpdateView.as_view(), name='update descuento producto'),
     path('descuentos/destroy/<int:pk>/', DescuentoProductoDestroyView.as_view(), name='destroy descuento producto'),
+
+    path('distribuidores/', DistribuidorListView.as_view(), name='list distribuidores'),
+    path('distribuidores/create/', DistribuidorCreateView.as_view(), name='create distribuidor'),
+    path('distribuidores/<int:pk>/', DistribuidorDestroyAPIView.as_view(), name='destroy distribuidor'),
 ]
