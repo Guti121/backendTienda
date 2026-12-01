@@ -43,7 +43,7 @@ class FacturaDetalleSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = FacturaDetalle
-        fields = ['id', 'nombre_producto','producto', 'talla_nombre', 'cantidad','valor_und' ,'subtotal_cop','descuento_porcentaje', 'devuelta_cantidad']
+        fields = ['id', 'nombre_producto', 'numero_producto', 'producto', 'talla_nombre', 'cantidad','valor_und' ,'subtotal_cop','descuento_porcentaje', 'devuelta_cantidad']
 
 
     def get_subtotal_cop (self, obj):

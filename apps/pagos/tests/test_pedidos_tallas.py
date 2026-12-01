@@ -3,6 +3,7 @@ talla exacta, igual que Facturar."""
 from decimal import Decimal
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -28,6 +29,12 @@ def _producto_publicado_con_talla(company, creador, tipo):
 @patch("apps.pagos.api.views.mercadopago.crear_preferencia", return_value=_CHECKOUT_URL)
 class PedidoConTallaCreateTest(TestCase):
     def setUp(self):
+        # PedidoCreateView es anónima y pasa por PagosAnonRateThrottle (scope
+        # 'pagos', 20/min) — ese cache es un recurso de proceso, no se revierte
+        # con la transacción de cada test; sin esto, los pedidos anónimos que
+        # ya se crearon en otros archivos de este mismo run pueden dejar a
+        # este test sin cupo y tirar 429 en vez del 400 que se está probando.
+        cache.clear()
         self.company, self.creador = make_company()
         _habilitar_pago_online(self.company)
         self.tipo = make_tipo(self.company, self.creador)
@@ -43,6 +50,7 @@ class PedidoConTallaCreateTest(TestCase):
             detalle["talla"] = self.talla.id
         return {
             "cliente_nombre": "Cliente Test", "cliente_telefono": "3000000000",
+            "cliente_email": "cliente@example.com",
             "detalles": [detalle],
         }
 

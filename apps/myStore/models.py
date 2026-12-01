@@ -99,6 +99,10 @@ class Company(models.Model):
     # Cada tienda tiene su PROPIA cuenta de Mercado Pago: la plata del cliente
     # entra directo a esa cuenta, esta plataforma nunca la intermedia.
     acepta_pago_online = models.BooleanField(default=False)
+    # ---- Pago contra entrega ----
+    # No depende de conectar ninguna cuenta (a diferencia del pago en línea),
+    # así que viene activado por defecto — cada tienda lo puede apagar.
+    acepta_contra_entrega = models.BooleanField(default=True)
     # Token Fernet (ver apps/pagos/crypto.py) del access_token de Mercado Pago;
     # nunca se expone en ningún serializer. El modo prueba/producción se lee
     # del propio prefijo del token (TEST-/APP_USR-, ver apps/pagos/mercadopago.py),

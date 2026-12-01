@@ -64,6 +64,12 @@ class Factura(BaseModel):
         # Generado por el sistema al confirmarse un pago en línea (pedido vía
         # Mercado Pago) — nunca se elige a mano al facturar presencial.
         ("mercadopago", "Pago en línea"),
+        # Generado por el sistema al marcar "Entregado" un pedido contra
+        # entrega (ver PedidoContraEntregaEntregarView) — tampoco se elige a mano.
+        ("contra_entrega", "Contra entrega"),
+        # Generado por el sistema al marcar "Empaquetando" un pedido por
+        # WhatsApp (ver PedidoWhatsappEmpaquetarView) — tampoco se elige a mano.
+        ("whatsapp", "Pedido por WhatsApp"),
     ]
     metodo_pago = models.CharField(
         max_length=20, choices=METODO_PAGO_CHOICES, default="efectivo",
@@ -88,6 +94,9 @@ class FacturaDetalle(BaseModel):
     factura = models.ForeignKey("shoppingcart.Factura", related_name='detalles', on_delete=models.CASCADE)
     producto = models.ForeignKey("colletion.ProductModel", on_delete=models.SET_NULL, null=True, blank=True)
     nombre_producto = models.CharField(max_length=255)  # Nuevo campo para almacenar el nombre
+    # Snapshot de ProductModel.numero_producto al crearse la línea (ver
+    # save() más abajo) — mismo criterio que nombre_producto/talla_nombre.
+    numero_producto = models.CharField(max_length=5, blank=True, default="")
     # Talla vendida (si el producto maneja tallas) — SET_NULL igual que
     # `producto`, para que la venta sobreviva si la talla se borra después;
     # `talla_nombre` es el snapshot que mantiene el historial legible.
@@ -128,6 +137,7 @@ class FacturaDetalle(BaseModel):
         # una factura ya emitida si el producto cambió de precio.
         if self._state.adding and self.producto:
             self.nombre_producto = self.producto.nombre
+            self.numero_producto = self.producto.numero_producto
             self.valor_und = self.producto.valor
             self.valor_mayor_und = self.producto.valor_mayor * self.cantidad
             self.valor_con_CF = (self.producto.valor_costos_fijos or 0) * self.cantidad

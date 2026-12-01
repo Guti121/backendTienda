@@ -21,12 +21,49 @@ class PedidoModel(BaseModel):
         ("fallido", "Fallido"),
         ("cancelado", "Cancelado"),
     ]
+    # Sigue significando "¿se cobró de verdad?" para los tres orígenes: un
+    # pedido contra entrega se queda en "pendiente" durante todo su
+    # seguimiento (ver estado_entrega) y solo pasa a "pagado" cuando se
+    # marca "Entregado" — ahí sí se recibió la plata de verdad. Un pedido
+    # por WhatsApp pasa a "pagado" antes, en "Empaquetando" (ver
+    # PedidoWhatsappEmpaquetarView): ahí el pago ya se coordinó por chat,
+    # no se cobra en la puerta como en contra entrega.
     estado = models.CharField(max_length=12, choices=ESTADO_CHOICES, default="pendiente")
+
+    ORIGEN_CHOICES = [
+        ("online", "Pago en línea"),
+        ("contra_entrega", "Contra entrega"),
+        ("whatsapp", "Pedido por WhatsApp"),
+    ]
+    origen = models.CharField(max_length=20, choices=ORIGEN_CHOICES, default="online")
+
+    # Seguimiento operativo de un pedido contra entrega (null para "online",
+    # que no tiene este concepto — ahí lo único que importa es `estado`).
+    ESTADO_ENTREGA_CHOICES = [
+        ("pendiente", "Pendiente de contactar"),
+        ("hablando", "Hablando con cliente"),
+        ("empaquetando", "Empaquetando"),
+        ("despachado", "Despachado"),
+        ("entregado", "Entregado"),
+    ]
+    estado_entrega = models.CharField(
+        max_length=20, choices=ESTADO_ENTREGA_CHOICES, null=True, blank=True)
+
+    TRANSPORTADORA_CHOICES = [
+        ("interrapidisimo", "Interrápidísimo"),
+        ("servientrega", "Servientrega"),
+        ("envia", "Envía"),
+        ("domicilio", "Domicilio"),
+        ("intermunicipal", "Intermunicipal"),
+    ]
+    transportadora = models.CharField(max_length=20, choices=TRANSPORTADORA_CHOICES, blank=True, default="")
+    numero_guia = models.CharField(max_length=50, blank=True, default="")
 
     cliente_nombre = models.CharField(max_length=150)
     cliente_telefono = models.CharField(max_length=20)
     cliente_email = models.EmailField(blank=True, default="")
     cliente_direccion = models.CharField(max_length=255, blank=True, default="")
+    cliente_ciudad = models.CharField(max_length=100, blank=True, default="")
 
     subtotal = models.DecimalField(max_digits=10, decimal_places=0)
     total = models.DecimalField(max_digits=10, decimal_places=0)
@@ -101,6 +138,11 @@ class PedidoDetalleModel(BaseModel):
     producto = models.ForeignKey(
         "colletion.ProductModel", on_delete=models.SET_NULL, null=True, blank=True)
     nombre_producto = models.CharField(max_length=255)
+    # Snapshot de ProductModel.numero_producto al crear la línea (ver
+    # _crear_pedido_con_detalles en apps/pagos/api/views.py) — mismo
+    # criterio que nombre_producto/talla_nombre: se congela para que el
+    # pedido se siga viendo bien si el producto cambia o se borra después.
+    numero_producto = models.CharField(max_length=5, blank=True, default="")
     talla = models.ForeignKey(
         "colletion.TallaModel", on_delete=models.SET_NULL, null=True, blank=True)
     talla_nombre = models.CharField(max_length=20, blank=True, default="")

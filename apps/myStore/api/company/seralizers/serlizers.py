@@ -68,7 +68,7 @@ class PagoOnlineConfigSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Company
-        fields = ['acepta_pago_online',
+        fields = ['acepta_pago_online', 'acepta_contra_entrega',
                   'mercadopago_access_token', 'mercadopago_access_token_estado',
                   'mercadopago_conectado', 'mercadopago_metodo_conexion',
                   'mercadopago_user_id', 'mercadopago_live_mode', 'mercadopago_conectado_en']

@@ -19,7 +19,7 @@ class CatalogoCompanySerializer(serializers.ModelSerializer):
                   'catalog_color_surface', 'catalog_color_muted',
                   'catalog_color_heading', 'catalog_color_border',
                   'catalog_color_accent_soft',
-                  'acepta_pago_online']
+                  'acepta_pago_online', 'acepta_contra_entrega']
 
     def get_catalog_banner(self, obj):
         # URL absoluta: FileField.url es relativa y catalog-web corre en otro origen.

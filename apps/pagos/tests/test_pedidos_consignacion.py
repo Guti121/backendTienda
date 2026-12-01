@@ -35,6 +35,7 @@ class PedidoConsignacionCreateTest(TestCase):
     def test_se_puede_pedir_aunque_el_stock_marque_cero(self, mock_crear):
         payload = {
             "cliente_nombre": "Cliente Test", "cliente_telefono": "3000000000",
+            "cliente_email": "cliente@example.com",
             "detalles": [{"producto": self.producto.id, "cantidad": 50}],
         }
         r = self.client.post(f"/pagos/{self.company.name}/crear/", payload, format="json")

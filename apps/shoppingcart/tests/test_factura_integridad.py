@@ -89,14 +89,17 @@ class SnapshotInmutableTest(TestCase):
                                           creado_por=self.creador)
         self.assertEqual(d.valor_und, Decimal("1000"))
         self.assertEqual(d.nombre_producto, self.p.nombre)
+        self.assertEqual(d.numero_producto, self.p.numero_producto)
 
         # El producto sube de precio y se re-guarda el detalle -> NO debe cambiar
         self.p.valor = Decimal("9999"); self.p.nombre = "Renombrado"; self.p.save()
+        numero_original = d.numero_producto
         d.refresh_from_db()
         d.save()
         d.refresh_from_db()
         self.assertEqual(d.valor_und, Decimal("1000"))
         self.assertNotEqual(d.nombre_producto, "Renombrado")
+        self.assertEqual(d.numero_producto, numero_original)
 
     def test_descuento_de_linea_no_cambia_si_la_promo_se_desactiva_despues(self):
         from apps.base.tests.factories import make_company as _mc

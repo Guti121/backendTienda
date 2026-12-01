@@ -47,6 +47,9 @@ class PedidoWebhookTest(TestCase):
         self.assertEqual(self.pedido.mercadopago_payment_id, "mp-123")
         self.assertEqual(self.producto.unidades_disponibles, 3)  # 5 - 2
         self.assertFalse(self.pedido.requiere_revision_stock)
+        # Arranca el seguimiento de despacho (ver PedidoOnlineEmpaquetarView) —
+        # "pendiente" acá significa "pagado, listo para empacar".
+        self.assertEqual(self.pedido.estado_entrega, "pendiente")
 
     def test_webhook_aprobado_crea_factura_con_las_mismas_lineas_del_pedido(self):
         r, _ = self._notificar(estado_pago="approved")
@@ -183,7 +186,7 @@ class PedidoWebhookTest(TestCase):
         self.pedido.refresh_from_db()
         self.assertEqual(self.pedido.estado, "pagado")
 
-    def test_factura_se_ve_en_el_listado_y_el_detalle_del_pedido(self):
+    def test_factura_se_ve_en_el_detalle_del_pedido_y_sale_del_listado(self):
         r, _ = self._notificar(estado_pago="approved")
         self.assertEqual(r.status_code, 200, r.data)
         self.pedido.refresh_from_db()
@@ -193,10 +196,13 @@ class PedidoWebhookTest(TestCase):
         self.assertEqual(r_detalle.status_code, 200, r_detalle.data)
         self.assertEqual(r_detalle.data["factura"], self.pedido.factura_id)
 
+        # "Pedidos" es una lista de "por atender" — un pagado sin ningún
+        # problema ya no tiene nada pendiente, así que sale de la lista
+        # (sigue viéndose en "Ver facturas"/el detalle de arriba).
         r_lista = self.client.get("/pagos/")
         self.assertEqual(r_lista.status_code, 200, r_lista.data)
-        encontrado = next(p for p in r_lista.data["results"] if p["id"] == self.pedido.id)
-        self.assertEqual(encontrado["factura"], self.pedido.factura_id)
+        ids = {p["id"] for p in r_lista.data["results"]}
+        self.assertNotIn(self.pedido.id, ids)
 
     def test_pedido_sin_pagar_no_trae_factura(self):
         self.client.force_authenticate(self.creador)
@@ -357,13 +363,14 @@ class PedidoWebhookTest(TestCase):
         )
         self.assertEqual(r2.status_code, 400, r2.data)
 
-        # La pantalla de Pedidos tiene que poder mostrar que se anuló sin
-        # que el staff tenga que entrar al detalle de la factura.
+        # El detalle tiene que poder mostrar que se anuló sin que el staff
+        # tenga que entrar a la factura — pero la lista de "Pedidos" ya no
+        # lo muestra: quedó resuelto (reembolsado), no hay nada pendiente.
         r3 = self.client.get(f"/pagos/{self.pedido.id}/")
         self.assertTrue(r3.data["factura_anulada"])
         r4 = self.client.get("/pagos/")
-        encontrado = next(p for p in r4.data["results"] if p["id"] == self.pedido.id)
-        self.assertTrue(encontrado["factura_anulada"])
+        ids = {p["id"] for p in r4.data["results"]}
+        self.assertNotIn(self.pedido.id, ids)
 
         # El resumen de "Ver facturas" tampoco debe sumar la anulada.
         r5 = self.client.get("/facturas/")

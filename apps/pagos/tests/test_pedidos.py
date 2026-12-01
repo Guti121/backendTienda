@@ -44,6 +44,7 @@ class PedidoCreateTest(TestCase):
         data = {
             "cliente_nombre": "Juan Cliente",
             "cliente_telefono": "3001234567",
+            "cliente_email": "juan@example.com",
             "detalles": [{"producto": producto.id, "cantidad": cantidad}],
         }
         data.update(extra)
@@ -107,6 +108,38 @@ class PedidoCreateTest(TestCase):
         )
         self.assertEqual(r.status_code, 400, r.data)
 
+    def test_email_invalido_400(self, mock_crear):
+        p = _producto_publicado(self.company, self.creador, valor="10000", stock=5, tipo=self.tipo)
+        payload = self._payload(p, cliente_email="no-es-un-correo")
+        r = self.client.post(f"/pagos/{self.company.name}/crear/", payload, format="json")
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertIn("cliente_email", r.data)
+        self.assertEqual(PedidoModel.objects.count(), 0)
+
+    def test_email_requerido_400(self, mock_crear):
+        p = _producto_publicado(self.company, self.creador, valor="10000", stock=5, tipo=self.tipo)
+        payload = self._payload(p)
+        del payload["cliente_email"]
+        r = self.client.post(f"/pagos/{self.company.name}/crear/", payload, format="json")
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertIn("cliente_email", r.data)
+
+    def test_telefono_invalido_400(self, mock_crear):
+        p = _producto_publicado(self.company, self.creador, valor="10000", stock=5, tipo=self.tipo)
+        for telefono in ("3001234", "12345678901", "2001234567"):
+            payload = self._payload(p, cliente_telefono=telefono)
+            r = self.client.post(f"/pagos/{self.company.name}/crear/", payload, format="json")
+            self.assertEqual(r.status_code, 400, r.data)
+            self.assertIn("cliente_telefono", r.data)
+        self.assertEqual(PedidoModel.objects.count(), 0)
+
+    def test_telefono_con_prefijo_57_se_normaliza(self, mock_crear):
+        p = _producto_publicado(self.company, self.creador, valor="10000", stock=5, tipo=self.tipo)
+        payload = self._payload(p, cliente_telefono="+57 300 123 4567")
+        r = self.client.post(f"/pagos/{self.company.name}/crear/", payload, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(PedidoModel.objects.get().cliente_telefono, "3001234567")
+
 
 @patch("apps.pagos.api.views.mercadopago.crear_preferencia", return_value=_CHECKOUT_URL)
 class PedidoMultiTenantTest(TestCase):
@@ -123,7 +156,8 @@ class PedidoMultiTenantTest(TestCase):
         r = self.client.post(
             f"/pagos/{self.A.name}/crear/",
             {
-                "cliente_nombre": "x", "cliente_telefono": "1",
+                "cliente_nombre": "x", "cliente_telefono": "3001234567",
+                "cliente_email": "x@example.com",
                 "detalles": [{"producto": producto_b.id, "cantidad": 1}],
             },
             format="json",
